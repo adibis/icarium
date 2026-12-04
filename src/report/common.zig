@@ -106,6 +106,13 @@ pub const Resolved = struct {
     signal: []const u8,
 };
 
+// The signal half of resolve, without allocating: grouping asks
+// once per finding endpoint, millions of times on a chip.
+pub fn signalOf(idx: *const Index, name: []const u8) []const u8 {
+    if (idx.by_cell.get(name)) |ci| return idx.signals.get(ci) orelse name;
+    return name;
+}
+
 // Cells resolve to instance + src; ports and unknown names
 // degrade to bare names rather than invented locations.
 pub fn resolve(

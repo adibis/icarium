@@ -23,6 +23,7 @@ test {
     _ = @import("rule_rdc_test.zig");
     _ = @import("rule_retain_test.zig");
     _ = @import("report_findings_test.zig");
+    _ = @import("report_group_test.zig");
     _ = @import("report_text_test.zig");
     _ = @import("report_sarif_test.zig");
     _ = @import("report_clockmap_test.zig");
