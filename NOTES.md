@@ -6,13 +6,23 @@
   lands on one destination signal into one entry, with bits of a register together on
   both ends, and name the sources (`data[7:0] @ ...: 12 findings from cfg_q[7:0], ...`).
   On OpenTitan's spi_device, 39,290 findings become 770 lines. Waived findings fold
-  apart from open ones. `--ungrouped` lists every finding as before. Waivers, pragmas, baselines and the exit status still judge each
-  finding, and `--format ids` is unchanged.
+  apart from open ones. `--ungrouped` lists every finding as before. Waivers, pragmas,
+  baselines and the exit status still judge each finding, and `--format ids` is unchanged.
 - **Findings schema 1.2** keeps one JSON item per finding, now ordered by destination,
   and adds each rule's `destinations`: the folded view, naming its items by `first` and
   `count`, with its sources. `summary.destinations` counts them.
 - A rule's header in the text report takes the most severe of its findings, as JSON
   already did.
+- **CDC-010 stops calling data muxes clock muxes.** A latch-based clock gate pulled its
+  whole enable cone (register fields, FSMs) into the clock network, so every data mux
+  there was judged as a clock mux. On the full EarlGrey top, CDC-010 drops from 102,418
+  findings to 882.
+- **CDC-008 sees clocks read as data behind flops.** The same over-wide network hid
+  them; on EarlGrey it now reports the I3C detectors that sample SCL on SDA edges. A
+  divider reading its own output to count stays silent.
+- **CDC-001 and friends skip clock legs that never meet.** Flops behind two clock muxes
+  on one select always share a clock and are no longer flagged async. CDC-026 still
+  records those leg pairs as exclusive.
 
 ## v0.2.0
 
