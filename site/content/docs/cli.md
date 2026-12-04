@@ -28,11 +28,15 @@ converts Tcl waiver files.
 
 | Format | Shape                                              |
 | ------ | -------------------------------------------------- |
-| text   | grouped human report (default)                     |
+| text   | human report, one line per destination (default)   |
 | ids    | one rule id per finding, for diffing               |
-| json   | versioned findings schema                          |
-| sarif  | SARIF 2.1.0 for code-scanning dashboards           |
-| toon   | token-efficient tabular emit                       |
+| json   | every finding, plus a per-destination view         |
+| sarif  | SARIF 2.1.0, one result per destination            |
+| toon   | token-efficient tabular emit, one row per destination |
+
+Text, SARIF and TOON fold every finding that lands on one
+destination signal into one entry, bits of a register together,
+and name the sources. `--ungrouped` lists each finding instead.
 
 ## Streaming large designs
 
