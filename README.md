@@ -16,7 +16,8 @@ crossings that can go metastable or release out of order.
   reset structure and release, not corruption on reset assertion.
 - **Full-chip scale**: a streaming mode checks OpenTitan's full EarlGrey top.
 - **Reports for people and tools**: text, JSON, SARIF (for code-scanning
-  UIs) and TOON, with clock and reset domain maps.
+  UIs) and TOON, with clock and reset domain maps. Findings on one
+  destination fold into one entry, bits of a register together.
 - **Waivers that move with you**: waiver files, RTL attributes and pragmas;
   `import-meridian` converts existing Meridian waivers.
 - **A single binary**: written in Zig, with no runtime dependencies beyond
@@ -84,7 +85,8 @@ open ground truths:
 
 icarium is young. Known limitations, all on the roadmap:
 
-- Each bit of a bus is reported as its own crossing.
+- Crossings are still analyzed bit pair by bit pair, so the full EarlGrey
+  top takes about 70 minutes; reports fold the results by destination.
 
 Release notes are in [NOTES.md](NOTES.md).
 
