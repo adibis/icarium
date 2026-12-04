@@ -63,12 +63,12 @@ test "findings.json minified has no whitespace padding" {
     try report.findings.writeJsonOptions(std.testing.allocator, &aw.writer, &mod, &fs, &.{}, 0, .{ .minify = true });
     const out = aw.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "\n") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "\"schema_version\":\"1.1\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"schema_version\":\"1.2\"") != null);
 }
 
 const golden =
     \\{
-    \\  "schema_version": "1.1",
+    \\  "schema_version": "1.2",
     \\  "design": {
     \\    "top": "top"
     \\  },
@@ -76,7 +76,8 @@ const golden =
     \\    "errors": 2,
     \\    "warnings": 1,
     \\    "notes": 0,
-    \\    "carried_over": 0
+    \\    "carried_over": 0,
+    \\    "destinations": 3
     \\  },
     \\  "groups": [
     \\    {
@@ -116,6 +117,29 @@ const golden =
     \\          "message": "m1",
     \\          "waiver": null
     \\        }
+    \\      ],
+    \\      "destinations": [
+    \\        {
+    \\          "signal": "d",
+    \\          "severity": "error",
+    \\          "first": 0,
+    \\          "count": 1,
+    \\          "waived": false,
+    \\          "sources": []
+    \\        },
+    \\        {
+    \\          "signal": "u_blk.state",
+    \\          "severity": "error",
+    \\          "first": 1,
+    \\          "count": 1,
+    \\          "waived": false,
+    \\          "sources": [
+    \\            {
+    \\              "signal": "q",
+    \\              "findings": 1
+    \\            }
+    \\          ]
+    \\        }
     \\      ]
     \\    },
     \\    {
@@ -141,6 +165,21 @@ const golden =
     \\          },
     \\          "message": "m3",
     \\          "waiver": null
+    \\        }
+    \\      ],
+    \\      "destinations": [
+    \\        {
+    \\          "signal": "ghost",
+    \\          "severity": "warning",
+    \\          "first": 0,
+    \\          "count": 1,
+    \\          "waived": false,
+    \\          "sources": [
+    \\            {
+    \\              "signal": "d",
+    \\              "findings": 1
+    \\            }
+    \\          ]
     \\        }
     \\      ]
     \\    }

@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://icarium.dev/schema/findings-1.2.json",
+  "title": "icarium findings",
+  "description": "Rule-grouped CDC/RDC verdicts. Additive evolution: new keys may appear; existing keys keep their meaning within major version 1.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "design",
+    "summary",
+    "groups",
+    "unmatched_waivers"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.2"
+    },
+    "design": {
+      "type": "object",
+      "required": [
+        "top"
+      ],
+      "properties": {
+        "top": {
+          "type": "string"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "errors",
+        "warnings",
+        "notes",
+        "carried_over",
+        "destinations"
+      ],
+      "properties": {
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "carried_over": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "destinations": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Destination signals across all rules: the folded count text, SARIF and TOON report by default."
+        }
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "rule",
+          "severity",
+          "title",
+          "items",
+          "destinations"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "error",
+              "warning",
+              "note"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "severity",
+                "dst",
+                "driver",
+                "message",
+                "waiver"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "severity": {
+                  "enum": [
+                    "error",
+                    "warning",
+                    "note"
+                  ]
+                },
+                "dst": {
+                  "$ref": "#/$defs/endpoint"
+                },
+                "driver": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/endpoint"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                },
+                "waiver": {
+                  "description": "The suppression excuses this item, or null where the finding stands.",
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "waiver_id",
+                        "reason"
+                      ],
+                      "properties": {
+                        "waiver_id": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "location": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "destinations": {
+            "description": "This rule's items folded to one entry per destination signal, bits of a register together; waived items fold apart from open ones, so a signal can have two entries. Items are ordered so each entry's items are contiguous.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "signal",
+                "severity",
+                "first",
+                "count",
+                "waived",
+                "sources"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "signal": {
+                  "type": "string",
+                  "description": "Destination signal, with the bits its items cover (e.g. q[7:4,0]); bare when an item names the whole signal."
+                },
+                "severity": {
+                  "enum": [
+                    "error",
+                    "warning",
+                    "note"
+                  ]
+                },
+                "first": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Position of this destination's first item in the rule's items."
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "How many consecutive items, from first, belong to this destination."
+                },
+                "waived": {
+                  "type": "boolean",
+                  "description": "Every item in this entry is waived."
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "signal",
+                      "findings"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "signal": {
+                        "type": "string"
+                      },
+                      "findings": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unmatched_waivers": {
+      "description": "Waiver IDs that matched no finding in this run.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "name",
+        "signal",
+        "kind",
+        "instance",
+        "src"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Netlist name: the Yosys cell or port. Waivers and baselines match on it."
+        },
+        "signal": {
+          "type": "string",
+          "description": "The RTL register or net the cell drives, with a bit range when it covers part of one; the name itself when no RTL name is known."
+        },
+        "kind": {
+          "enum": [
+            "cell",
+            "port",
+            "other"
+          ]
+        },
+        "instance": {
+          "type": "string",
+          "description": "Slash-joined hierarchy below top; empty for top-level cells and ports."
+        },
+        "src": {
+          "description": "Yosys src location (file:line.col-line.col) or null when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -2,15 +2,20 @@
 
 const std = @import("std");
 const common = @import("common.zig");
+const group = @import("group.zig");
 const ir = @import("../ir.zig");
 const rule = @import("../rule.zig");
 
-pub const schema_version = "1.1";
+pub const schema_version = "1.2";
 
 // Native findings.json: rule-grouped verdicts with receiver and
 // driver endpoints resolved to cells, RTL signals, instance paths,
 // and Yosys src locations. `name` stays the netlist key waivers and
-// baselines match; `signal` is what the designer wrote. Reporters render this model; they never analyze.
+// baselines match; `signal` is what the designer wrote. Items stay
+// one per finding, ordered by destination signal; each rule's
+// `destinations` folds them as the other reports do (see
+// group.zig), each naming its contiguous run of items.
+// Reporters render this model; they never analyze.
 pub const Options = struct {
     minify: bool = false,
 };
@@ -43,6 +48,7 @@ pub fn writeJsonOptions(
     std.mem.sort(rule.finding.Finding, ordered, {}, rule.finding.Finding.less);
 
     const idx = try common.Index.buildFor(tmp, mod, ordered);
+    const folded = try group.build(tmp, &idx, ordered, .{});
 
     var errors: u32 = 0;
     var warnings: u32 = 0;
@@ -55,6 +61,7 @@ pub fn writeJsonOptions(
 
     var groups = std.json.Array.init(tmp);
     var i: usize = 0;
+    var gi: usize = 0;
     while (i < ordered.len) {
         var j = i + 1;
         while (j < ordered.len and std.mem.eql(u8, ordered[j].rule, ordered[i].rule)) j += 1;
@@ -65,37 +72,20 @@ pub fn writeJsonOptions(
         for (ordered[i..j]) |f| {
             if (@backingInt(f.severity) < @backingInt(gsev)) gsev = f.severity;
         }
+        // Items run destination by destination, so each destination
+        // names its items as one contiguous range.
         var items = std.json.Array.init(tmp);
-        for (ordered[i..j]) |f| {
-            var item = std.json.ObjectMap.empty;
-            try item.put(tmp, "severity", .{ .string = common.severityWord(f.severity) });
-            try item.put(tmp, "dst", try endpoint(tmp, mod, &idx, f.dst));
-            if (f.driver) |d| {
-                try item.put(tmp, "driver", try endpoint(tmp, mod, &idx, d));
-            } else {
-                try item.put(tmp, "driver", .null);
-            }
-            try item.put(tmp, "message", .{ .string = try common.displayMessage(tmp, &idx, f.message) });
-            if (f.waiver) |w| {
-                var wo = std.json.ObjectMap.empty;
-                try wo.put(tmp, "waiver_id", .{ .string = w.id });
-                try wo.put(tmp, "reason", .{ .string = w.reason });
-                if (w.location) |l| {
-                    try wo.put(tmp, "location", .{ .string = l });
-                } else {
-                    try wo.put(tmp, "location", .null);
-                }
-                try item.put(tmp, "waiver", .{ .object = wo });
-            } else {
-                try item.put(tmp, "waiver", .null);
-            }
-            try items.append(.{ .object = item });
+        var dests = std.json.Array.init(tmp);
+        while (gi < folded.len and std.mem.eql(u8, folded[gi].rule, ordered[i].rule)) : (gi += 1) {
+            try dests.append(try destination(tmp, folded[gi], items.items.len));
+            for (folded[gi].members) |m| try items.append(try item(tmp, mod, &idx, ordered[m]));
         }
         var g = std.json.ObjectMap.empty;
         try g.put(tmp, "rule", .{ .string = ordered[i].rule });
         try g.put(tmp, "severity", .{ .string = common.severityWord(gsev) });
         try g.put(tmp, "title", .{ .string = common.ruleTitle(ordered[i].rule) });
         try g.put(tmp, "items", .{ .array = items });
+        try g.put(tmp, "destinations", .{ .array = dests });
         try groups.append(.{ .object = g });
         i = j;
     }
@@ -105,6 +95,7 @@ pub fn writeJsonOptions(
     try summary.put(tmp, "warnings", .{ .integer = warnings });
     try summary.put(tmp, "notes", .{ .integer = notes });
     try summary.put(tmp, "carried_over", .{ .integer = carried_over });
+    try summary.put(tmp, "destinations", .{ .integer = @intCast(group.destinations(folded)) });
 
     var design = std.json.ObjectMap.empty;
     try design.put(tmp, "top", .{ .string = mod.name });
@@ -122,6 +113,56 @@ pub fn writeJsonOptions(
     const doc: std.json.Value = .{ .object = root };
     std.json.Stringify.value(doc, ws, writer) catch return error.WriteFailed;
     if (!opts.minify) writer.writeByte('\n') catch return error.WriteFailed;
+}
+
+fn item(
+    alloc: std.mem.Allocator,
+    mod: *const ir.types.Module,
+    idx: *const common.Index,
+    f: rule.finding.Finding,
+) error{OutOfMemory}!std.json.Value {
+    var o = std.json.ObjectMap.empty;
+    try o.put(alloc, "severity", .{ .string = common.severityWord(f.severity) });
+    try o.put(alloc, "dst", try endpoint(alloc, mod, idx, f.dst));
+    if (f.driver) |d| {
+        try o.put(alloc, "driver", try endpoint(alloc, mod, idx, d));
+    } else {
+        try o.put(alloc, "driver", .null);
+    }
+    try o.put(alloc, "message", .{ .string = try common.displayMessage(alloc, idx, f.message) });
+    if (f.waiver) |w| {
+        var wo = std.json.ObjectMap.empty;
+        try wo.put(alloc, "waiver_id", .{ .string = w.id });
+        try wo.put(alloc, "reason", .{ .string = w.reason });
+        if (w.location) |l| {
+            try wo.put(alloc, "location", .{ .string = l });
+        } else {
+            try wo.put(alloc, "location", .null);
+        }
+        try o.put(alloc, "waiver", .{ .object = wo });
+    } else {
+        try o.put(alloc, "waiver", .null);
+    }
+    return .{ .object = o };
+}
+
+// `first` is where this destination's items start in its rule's items.
+fn destination(alloc: std.mem.Allocator, g: group.Group, first: usize) error{OutOfMemory}!std.json.Value {
+    var sources = std.json.Array.init(alloc);
+    for (g.sources) |src| {
+        var so = std.json.ObjectMap.empty;
+        try so.put(alloc, "signal", .{ .string = try group.signalText(alloc, src.signal) });
+        try so.put(alloc, "findings", .{ .integer = src.findings });
+        try sources.append(.{ .object = so });
+    }
+    var d = std.json.ObjectMap.empty;
+    try d.put(alloc, "signal", .{ .string = try group.signalText(alloc, g.dst) });
+    try d.put(alloc, "severity", .{ .string = common.severityWord(g.severity) });
+    try d.put(alloc, "first", .{ .integer = @intCast(first) });
+    try d.put(alloc, "count", .{ .integer = @intCast(g.members.len) });
+    try d.put(alloc, "waived", .{ .bool = g.waived });
+    try d.put(alloc, "sources", .{ .array = sources });
+    return .{ .object = d };
 }
 
 fn endpoint(
