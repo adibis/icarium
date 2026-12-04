@@ -131,8 +131,15 @@ pub fn clockNetworkCells(
         const ci = drv.cell orelse continue;
         if (cells.contains(ci)) continue;
         try cells.put(alloc, ci, {});
-        for (mod.cells[ci].ports) |p| {
+        const dc = mod.cells[ci];
+        // A flop or latch driving a clock is a divider or a gate's
+        // enable latch: a divider's clock pin already seeds the walk,
+        // and behind an enable latch lies enable logic, not clock.
+        if (clock.cells.isSequential(dc.type)) continue;
+        for (dc.ports) |p| {
             if (p.direction == .output) continue;
+            // A mux select picks a clock leg; it never carries one.
+            if (clock.cells.isClockMux(dc.type) and std.mem.eql(u8, p.name, "S")) continue;
             for (p.bits) |b| {
                 if (b == .sig) try frontier.append(alloc, b.sig);
             }
