@@ -16,6 +16,9 @@ Usage: python3 bench/recall.py [--ot DIR] [--yosys BIN] [--work DIR]
 full-top check (about an hour plus matching); without it they
 stay pending-counted as before.
 
+The binary is $ICARIUM_BIN, else zig-out/bin/icarium; point it at a
+release build (zig build -Doptimize=ReleaseFast) for --chip.
+
 --bless writes the blessed baseline (per-entry verdicts plus the
 icarium commit) to the baseline path. --enforce exits 1 on any
 miss, modeling gap, verdict downgrade, or dropped in-scope
@@ -438,7 +441,9 @@ def main():
     if any(not os.path.exists(os.path.join(work, f"t2-{d['name']}.json"))
            for d in TIER2):
         elaborate_tier2(work, need_ot(ot, "recall"), yosys_slang)
-    binary = os.path.join(ROOT, "zig-out", "bin", "icarium")
+    # A release build checks the full top in about an hour; the debug
+    # build zig-out usually holds takes many times that.
+    binary = os.environ.get("ICARIUM_BIN") or os.path.join(ROOT, "zig-out", "bin", "icarium")
     rules = subprocess.run([binary, "rules", "--list"], capture_output=True,
                            text=True).stdout.split()
     oracle_path = os.path.join(ROOT, "bench", "waiver_oracle.json")
