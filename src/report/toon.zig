@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const common = @import("common.zig");
+const group = @import("group.zig");
 const crossing = @import("../crossing.zig");
 const ir = @import("../ir.zig");
 const rule = @import("../rule.zig");
@@ -13,13 +14,23 @@ const rule = @import("../rule.zig");
 // often than pipes, so fewer cells need quoting.
 pub const delimiter: u8 = '|';
 
+// One row per destination signal (see group.zig). A folded row
+// keeps its first finding's netlist `dst`, leaves the driver
+// columns null and names its sources instead; `findings` counts
+// the findings behind it.
 const finding_fields = [_][]const u8{
     "rule",          "severity",        "title",
     "dst",           "dst_signal",      "dst_kind",
     "dst_instance",  "dst_src",         "driver",
     "driver_signal", "driver_kind",     "driver_instance",
     "driver_src",    "message",         "waiver_id",
-    "waiver_reason", "waiver_location",
+    "waiver_reason", "waiver_location", "findings",
+    "sources",
+};
+
+pub const Options = struct {
+    // Off gives one row per finding.
+    fold: bool = true,
 };
 
 pub fn writeFindingsToon(
@@ -27,6 +38,16 @@ pub fn writeFindingsToon(
     writer: *std.Io.Writer,
     mod: *const ir.types.Module,
     findings: []const rule.finding.Finding,
+) error{ OutOfMemory, WriteFailed }!void {
+    try writeFindingsToonOptions(alloc, writer, mod, findings, .{});
+}
+
+pub fn writeFindingsToonOptions(
+    alloc: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    mod: *const ir.types.Module,
+    findings: []const rule.finding.Finding,
+    opts: Options,
 ) error{ OutOfMemory, WriteFailed }!void {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
@@ -38,29 +59,51 @@ pub fn writeFindingsToon(
         writer.writeAll("[]") catch return error.WriteFailed;
         return;
     }
-    try writeHeader(writer, ordered.len, &finding_fields);
-    for (ordered) |f| {
+    const groups = try group.build(tmp, &idx, ordered, .{ .fold = opts.fold });
+    try writeHeader(writer, groups.len, &finding_fields);
+    for (groups) |g| {
+        const f = ordered[g.members[0]];
+        const lone = g.members.len == 1;
         const dst = try common.resolve(tmp, mod, &idx, f.dst);
-        var cells = std.ArrayListUnmanaged(?[]const u8).empty;
+        var cells = std.ArrayListUnmanaged(Cell).empty;
         try cells.appendSlice(tmp, &.{
-            f.rule,       common.severityWord(f.severity), common.ruleTitle(f.rule),
-            f.dst,        dst.signal,                      kindWord(dst.kind),
-            dst.instance, dst.src,
+            .{ .text = f.rule },
+            .{ .text = common.severityWord(g.severity) },
+            .{ .text = common.ruleTitle(f.rule) },
+            .{ .text = f.dst },
+            .{ .text = if (lone) dst.signal else try group.signalText(tmp, g.dst) },
+            .{ .text = kindWord(dst.kind) },
+            .{ .text = dst.instance },
+            text(dst.src),
         });
-        if (f.driver) |d| {
+        if (lone and f.driver != null) {
+            const d = f.driver.?;
             const drv = try common.resolve(tmp, mod, &idx, d);
-            try cells.appendSlice(tmp, &.{ d, drv.signal, kindWord(drv.kind), drv.instance, drv.src });
+            try cells.appendSlice(tmp, &.{ .{ .text = d }, .{ .text = drv.signal }, .{ .text = kindWord(drv.kind) }, .{ .text = drv.instance }, text(drv.src) });
         } else {
-            try cells.appendSlice(tmp, &.{ null, null, null, null, null });
+            try cells.appendSlice(tmp, &.{ .nil, .nil, .nil, .nil, .nil });
         }
-        try cells.append(tmp, try common.displayMessage(tmp, &idx, f.message));
-        if (f.waiver) |w| {
-            try cells.appendSlice(tmp, &.{ w.id, w.reason, w.location });
+        try cells.append(tmp, .{ .text = if (lone)
+            try common.displayMessage(tmp, &idx, f.message)
+        else
+            try group.message(tmp, &idx, ordered, g) });
+        // A waiver fills the columns when it alone excuses the row.
+        if (g.waived and (try group.waiverIds(tmp, ordered, g)).len == 1) {
+            const w = f.waiver.?;
+            try cells.appendSlice(tmp, &.{ .{ .text = w.id }, .{ .text = w.reason }, text(w.location) });
         } else {
-            try cells.appendSlice(tmp, &.{ null, null, null });
+            try cells.appendSlice(tmp, &.{ .nil, .nil, .nil });
         }
-        try writeRow(writer, cells.items);
+        try cells.appendSlice(tmp, &.{
+            .{ .int = @intCast(g.members.len) },
+            text(try group.sourcesText(tmp, g)),
+        });
+        try writeTypedRow(writer, cells.items);
     }
+}
+
+fn text(s: ?[]const u8) Cell {
+    return if (s) |t| .{ .text = t } else .nil;
 }
 
 const crossing_fields = [_][]const u8{
@@ -108,6 +151,7 @@ pub fn writeCrossingsToon(
 }
 
 const Cell = union(enum) {
+    nil,
     text: []const u8,
     bool: bool,
     int: i64,
@@ -132,23 +176,12 @@ fn writeHeader(writer: *std.Io.Writer, n: usize, fields: []const []const u8) err
     writer.writeAll("}:") catch return error.WriteFailed;
 }
 
-fn writeRow(writer: *std.Io.Writer, cells: []const ?[]const u8) error{WriteFailed}!void {
-    writer.writeAll("\n  ") catch return error.WriteFailed;
-    for (cells, 0..) |c, i| {
-        if (i > 0) writer.writeByte(delimiter) catch return error.WriteFailed;
-        if (c) |s| {
-            writeValue(writer, s) catch return error.WriteFailed;
-        } else {
-            writer.writeAll("null") catch return error.WriteFailed;
-        }
-    }
-}
-
 fn writeTypedRow(writer: *std.Io.Writer, cells: []const Cell) error{WriteFailed}!void {
     writer.writeAll("\n  ") catch return error.WriteFailed;
     for (cells, 0..) |c, i| {
         if (i > 0) writer.writeByte(delimiter) catch return error.WriteFailed;
         switch (c) {
+            .nil => writer.writeAll("null") catch return error.WriteFailed,
             .text => |s| writeValue(writer, s) catch return error.WriteFailed,
             .bool => |b| writer.writeAll(if (b) "true" else "false") catch return error.WriteFailed,
             .int => |v| writer.print("{d}", .{v}) catch return error.WriteFailed,

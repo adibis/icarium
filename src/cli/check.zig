@@ -33,7 +33,7 @@ pub const usage =
     \\      --skip IDS          comma-separated rule blocklist
     \\      --format FMT        text (default), ids, json, sarif, or toon
     \\      --minify            minified json (with --format json)
-    \\      --ungrouped         one text line or SARIF result per finding,
+    \\      --ungrouped         one entry per finding in text, sarif and toon,
     \\                          not one per destination signal
     \\      --emit-domain-map FILE  write clock-domain map alongside (no --stream)
     \\      --emit-reset-domain-map FILE  write reset-domain map alongside
@@ -474,7 +474,7 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
         .json => findings_json.writeJsonOptions(scratch, out, &mod, findings, unmatched, carried, .{ .minify = minify }) catch return 3,
         .text => report_text.writeTextOptions(scratch, out, &mod, findings, carried, .{ .fold = !ungrouped }) catch return 3,
         .sarif => sarif.writeSarifOptions(scratch, out, &mod, findings, tool_version, .{ .fold = !ungrouped }) catch return 3,
-        .toon => toon.writeFindingsToon(scratch, out, &mod, findings) catch return 3,
+        .toon => toon.writeFindingsToonOptions(scratch, out, &mod, findings, .{ .fold = !ungrouped }) catch return 3,
         .ids => for (findings) |f| {
             rule.finding.renderId(out, f) catch return 3;
         },
