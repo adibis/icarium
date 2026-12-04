@@ -63,15 +63,18 @@ pub fn checkAll(ctx: *context.Context) error{OutOfMemory}![]finding.Finding {
             if (skipPin(ctx, c, p.name)) continue;
             for (p.bits) |b| {
                 if (b != .sig or !clock_bits.contains(b.sig)) continue;
+                _ = scratch.reset(.retain_capacity);
+                const alloc = scratch.allocator();
                 if (clock.cells.isTransparent(c.type)) {
-                    _ = scratch.reset(.retain_capacity);
-                    const terms = try terminals(scratch.allocator(), mod, ci, &net_cells);
+                    const terms = try terminals(alloc, mod, ci, &net_cells);
                     for (terms) |t| {
                         const tc = mod.cells[t.cell];
                         if (skipPin(ctx, tc, t.pin)) continue;
+                        if (try dividerFeedback(alloc, mod, b.sig, t.cell)) continue;
                         try fire(ctx, mod, &seen, &out, b.sig, t.cell, t.pin, t.idx);
                     }
                 } else {
+                    if (try dividerFeedback(alloc, mod, b.sig, ci)) continue;
                     const idx = pinIndex(c, p.name, b.sig);
                     try fire(ctx, mod, &seen, &out, b.sig, ci, p.name, idx);
                 }
@@ -179,6 +182,47 @@ fn terminals(
         }
     }
     return out.toOwnedSlice(alloc);
+}
+
+// Divider feedback: a cell reading flop F's Q whose output reaches F's
+// own D, through logic and never past another flop, computes F's next
+// state. F generates the clock; reading it there is how a divider
+// counts, not a clock sampled as data.
+fn dividerFeedback(alloc: std.mem.Allocator, mod: *const ir.types.Module, bit: u32, start: usize) error{OutOfMemory}!bool {
+    const drv = mod.driver_of.get(bit) orelse return false;
+    const fi = drv.cell orelse return false;
+    if (!clock.cells.isSequential(mod.cells[fi].type) or !std.mem.eql(u8, drv.port, "Q")) return false;
+    if (start == fi) return false;
+    var seen = std.AutoHashMapUnmanaged(u32, void).empty;
+    var frontier = std.ArrayListUnmanaged(u32).empty;
+    for (mod.cells[start].ports) |p| {
+        if (p.direction != .output) continue;
+        for (p.bits) |b| {
+            if (b == .sig) try frontier.append(alloc, b.sig);
+        }
+    }
+    var head: usize = 0;
+    while (head < frontier.items.len) : (head += 1) {
+        const b = frontier.items[head];
+        if ((try seen.getOrPut(alloc, b)).found_existing) continue;
+        const loads = mod.loads_of.get(b) orelse continue;
+        for (loads.items) |loc| {
+            const li = loc.cell orelse continue;
+            if (li == fi) {
+                if (std.mem.eql(u8, loc.port, "D")) return true;
+                continue;
+            }
+            const lc = mod.cells[li];
+            if (clock.cells.isSequential(lc.type)) continue;
+            for (lc.ports) |p| {
+                if (p.direction != .output) continue;
+                for (p.bits) |ob| {
+                    if (ob == .sig) try frontier.append(alloc, ob.sig);
+                }
+            }
+        }
+    }
+    return false;
 }
 
 const Triple = struct { bit: u32, cell: usize, pin: usize };
