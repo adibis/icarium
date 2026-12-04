@@ -46,6 +46,27 @@ pub const GateRef = struct {
 
 pub const both_sides: u8 = 255;
 
+// Same select net, opposite $mux sides: one bit cannot take
+// both values, so the pair never occurs. Raw net identity only;
+// buf-split selects stay co-occurrent (conservative miss).
+pub fn exclusive(mod: *const ir.types.Module, ssel: ?LegSel, dsel: ?LegSel) bool {
+    const a = ssel orelse return false;
+    const b = dsel orelse return false;
+    if (a.side == b.side) return false;
+    if (a.side == both_sides or b.side == both_sides) return false;
+    if (!cells.isClockMux(mod.cells[a.mux].type)) return false;
+    if (!cells.isClockMux(mod.cells[b.mux].type)) return false;
+    const sa = selBit(mod.cells[a.mux]) orelse return false;
+    const sb = selBit(mod.cells[b.mux]) orelse return false;
+    return sa == sb;
+}
+
+fn selBit(c: ir.types.Cell) ?u32 {
+    const s = c.portBits("S") orelse return null;
+    if (s.len == 0 or s[0] != .sig) return null;
+    return s[0].sig;
+}
+
 // Sort key while a union assembles: one leg, one top side,
 // one gate. Runs keep the first gate: a leg under several
 // ANDs is redundant muxing, and the first enables stand in.

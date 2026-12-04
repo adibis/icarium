@@ -5,7 +5,6 @@ const clock = @import("../clock.zig");
 const context = @import("context.zig");
 const crossing = @import("../crossing.zig");
 const finding = @import("finding.zig");
-const ir = @import("../ir.zig");
 const registry = @import("registry.zig");
 
 pub const rule = registry.Rule{
@@ -206,31 +205,10 @@ fn pushDistinctUsize(alloc: std.mem.Allocator, list: *std.ArrayListUnmanaged(usi
 // SDC verdict. OR-mux legs always co-occur here: their enables
 // are independent signals, whatever the handshake guarantees.
 fn relate(ctx: *context.Context, sl: []const u8, dl: []const u8, ssel: ?clock.trace.LegSel, dsel: ?clock.trace.LegSel) Rel {
-    if (exclusive(ctx, ssel, dsel)) return .exclusive;
+    if (clock.trace.exclusive(ctx.mod, ssel, dsel)) return .exclusive;
     if (std.mem.eql(u8, sl, "unknown") or std.mem.eql(u8, dl, "unknown")) return .unknown;
     if (ctx.model.declaredAsync(sl, dl)) return .async;
     return .sync;
-}
-
-// Same select net, opposite $mux sides: one bit cannot take
-// both values, so the pair never occurs. Raw net identity only;
-// buf-split selects stay co-occurrent (conservative miss).
-fn exclusive(ctx: *context.Context, ssel: ?clock.trace.LegSel, dsel: ?clock.trace.LegSel) bool {
-    const a = ssel orelse return false;
-    const b = dsel orelse return false;
-    if (a.side == b.side) return false;
-    if (a.side == clock.trace.both_sides or b.side == clock.trace.both_sides) return false;
-    if (!clock.cells.isClockMux(ctx.mod.cells[a.mux].type)) return false;
-    if (!clock.cells.isClockMux(ctx.mod.cells[b.mux].type)) return false;
-    const sa = selBit(ctx.mod.cells[a.mux]) orelse return false;
-    const sb = selBit(ctx.mod.cells[b.mux]) orelse return false;
-    return sa == sb;
-}
-
-fn selBit(c: ir.types.Cell) ?u32 {
-    const s = c.portBits("S") orelse return null;
-    if (s.len == 0 or s[0] != .sig) return null;
-    return s[0].sig;
 }
 
 fn pushPair(
