@@ -25,15 +25,22 @@ Crossings counts source-to-sink bit pairs: wide buses
 multiply it fast, which is why spi_device dominates the
 tier while gpio barely registers.
 
-| design | time | crossings | findings |
-|---|---|---|---|
-| uart | 0.58s | 344 | 46 |
-| spi_device | 7.05s | 2,385,262 | 39,290 |
-| gpio | 0.13s | 205 | 0 |
-| alert_handler | 1.93s | 3,228 | 230 |
-| lc_ctrl | 2.68s | 580,400 | 173 |
+| design | time | crossings | findings | destinations |
+|---|---|---|---|---|
+| uart | 0.58s | 344 | 46 | 1 |
+| spi_device | 7.05s | 2,385,262 | 39,290 | 770 |
+| gpio | 0.13s | 205 | 0 | 0 |
+| alert_handler | 1.93s | 3,228 | 230 | 230 |
+| lc_ctrl | 2.68s | 580,400 | 173 | 101 |
 
-Check time tracks pairs, not netlist size.
+Check time tracks pairs, not netlist size. Destinations are
+what the text, SARIF and TOON reports list: findings folded to
+one per rule and destination signal. Most of spi_device's
+findings are about 500 configuration-register fields fanning
+into each of 80 SPI-clock flops, so its 33,325 CDC-001
+findings are 80 lines. alert_handler does not fold: its
+RDC-009 findings are one reset reaching 228 different
+destinations.
 
 ## Tier-3: full EarlGrey top
 
@@ -41,7 +48,10 @@ The 983 MB flat top (178,656 sources) checks streamed in 65
 minutes: 637,274 chunks, peak RSS 14.8 GB, measured before
 CDC-010 learned to flag plain muxes that switch asynchronous
 clocks. With that rule, v0.2.0 reports 2,080,199 findings
-across 18 rules, 102,418 of them CDC-010. Streaming caps memory at one pair budget
+across 18 rules, 102,418 of them CDC-010. Folded by destination
+signal they are 144,753 report entries; CDC-010 does not fold,
+since each flagged mux cell is its own destination, and is
+102,414 of them. Streaming caps memory at one pair budget
 instead of the widest broadcast (see
 [Streaming]({{% relref "docs/dev/streaming.md" %}})). 63 flops
 stay unknown (unassignable to any declared clock): 28 undriven

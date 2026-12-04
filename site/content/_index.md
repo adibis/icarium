@@ -50,12 +50,13 @@ and signed off as safe. Each one is a crossing a checker should report, so icari
 scored against them. A waived violation counts as found only when a finding lands on one
 or both of its endpoints.
 
-| design | waived violations | both endpoints | one endpoint | rule only | missed | icarium findings |
-| ------ | ----------------: | -------------: | -----------: | --------: | -----: | ---------------: |
-| 5 OpenTitan blocks | 21 | 9 | 10 | 2 | 0 | 39,739 |
-| full EarlGrey top | 444 | 49 | 220 | 174 | 0 | 2,080,199 |
+| design | waived violations | both endpoints | one endpoint | rule only | missed | icarium findings | destinations |
+| ------ | ----------------: | -------------: | -----------: | --------: | -----: | ---------------: | -----------: |
+| 5 OpenTitan blocks | 21 | 9 | 10 | 2 | 0 | 39,739 | 1,102 |
+| full EarlGrey top | 444 | 49 | 220 | 174 | 0 | 2,080,199 | 144,753 |
 
 "Rule only" means the expected rule fired in that design, but not on the waived signals; the one remaining top entry is a known modeling gap.
-The finding counts are high because each bit of a bus is reported on its own; grouping
-by signal is in progress. Full method and per-block numbers are on the
+Reports list destinations: every finding on one destination signal folds into one entry,
+bits of a register together. On the full top, 102,414 of the destinations are CDC-010 clock
+muxes, one per mux cell. Full method and per-block numbers are on the
 [benchmarks page]({{% relref "docs/benchmarks.md" %}}).
