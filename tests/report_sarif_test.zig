@@ -600,3 +600,35 @@ const golden =
     \\  ]
     \\}
 ;
+
+fn sarifResults(arena: std.mem.Allocator, fs: []rule.finding.Finding, opts: report.sarif.Options) ![]std.json.Value {
+    var mod = try ir.load.loadFromSlice(std.testing.allocator, netlist, null);
+    defer mod.deinit();
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    try report.sarif.writeSarifOptions(arena, &aw.writer, &mod, fs, "0.1.0-dev", opts);
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
+    return doc.object.get("runs").?.array.items[0].object.get("results").?.array.items;
+}
+
+test "sarif folds a destination into one result per open and waived set" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const w: rule.finding.WaiverHit = .{ .id = "w1", .reason = "reviewed", .location = null };
+    var fs = [_]rule.finding.Finding{
+        .{ .rule = "CDC-001", .severity = .err, .dst = "u_blk.$procdff$1", .driver = "$procdff$2", .message = "m1", .waiver = w },
+        .{ .rule = "CDC-001", .severity = .err, .dst = "u_blk.$procdff$1", .driver = "d", .message = "m2" },
+    };
+    const partly = try sarifResults(arena.allocator(), &fs, .{});
+    try std.testing.expectEqual(@as(usize, 2), partly.len);
+    try std.testing.expect(partly[0].object.get("suppressions") == null);
+    try std.testing.expectEqual(@as(usize, 1), partly[1].object.get("suppressions").?.array.items.len);
+
+    fs[1].waiver = w;
+    const fully = try sarifResults(arena.allocator(), &fs, .{});
+    try std.testing.expectEqual(@as(usize, 1), fully.len);
+    try std.testing.expectEqual(@as(usize, 2), fully[0].object.get("relatedLocations").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 1), fully[0].object.get("suppressions").?.array.items.len);
+
+    const each = try sarifResults(arena.allocator(), &fs, .{ .fold = false });
+    try std.testing.expectEqual(@as(usize, 2), each.len);
+}

@@ -2,19 +2,38 @@
 
 const std = @import("std");
 const common = @import("common.zig");
+const group = @import("group.zig");
 const ir = @import("../ir.zig");
 const rule = @import("../rule.zig");
 
 // SARIF 2.1.0 rendering of the findings model for CI code
 // scanning: rule metadata, dst physical locations with Yosys
 // src regions, driver related locations, and hierarchy in
-// logical locations. Suppressions arrive with waivers.
+// logical locations. Suppressions arrive with waivers. One
+// result per destination signal (see group.zig), so a dashboard
+// counts things to fix, not source bits.
+pub const Options = struct {
+    // Off gives one result per finding.
+    fold: bool = true,
+};
+
 pub fn writeSarif(
     alloc: std.mem.Allocator,
     writer: *std.Io.Writer,
     mod: *const ir.types.Module,
     findings: []const rule.finding.Finding,
     version: []const u8,
+) error{ OutOfMemory, WriteFailed }!void {
+    try writeSarifOptions(alloc, writer, mod, findings, version, .{});
+}
+
+pub fn writeSarifOptions(
+    alloc: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    mod: *const ir.types.Module,
+    findings: []const rule.finding.Finding,
+    version: []const u8,
+    opts: Options,
 ) error{ OutOfMemory, WriteFailed }!void {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
@@ -42,27 +61,35 @@ pub fn writeSarif(
     }
 
     var results = std.json.Array.init(tmp);
-    for (ordered) |f| {
+    for (try group.build(tmp, &idx, ordered, .{ .fold = opts.fold })) |g| {
+        const f = ordered[g.members[0]];
         var msg = std.json.ObjectMap.empty;
-        try msg.put(tmp, "text", .{ .string = try common.displayMessage(tmp, &idx, f.message) });
+        try msg.put(tmp, "text", .{ .string = try group.message(tmp, &idx, ordered, g) });
         var res = std.json.ObjectMap.empty;
         try res.put(tmp, "ruleId", .{ .string = f.rule });
-        try res.put(tmp, "level", .{ .string = common.severityWord(f.severity) });
+        try res.put(tmp, "level", .{ .string = common.severityWord(g.severity) });
         try res.put(tmp, "message", .{ .object = msg });
         var locs = std.json.Array.init(tmp);
         try locs.append(try location(tmp, mod, &idx, f.dst));
         try res.put(tmp, "locations", .{ .array = locs });
-        if (f.driver) |d| {
+        if (g.sources.len > 0) {
             var rel = std.json.Array.init(tmp);
-            try rel.append(try location(tmp, mod, &idx, d));
+            for (g.sources[0..@min(g.sources.len, group.shown_sources)]) |src| {
+                try rel.append(try location(tmp, mod, &idx, ordered[src.first].driver.?));
+            }
             try res.put(tmp, "relatedLocations", .{ .array = rel });
         }
-        if (f.waiver) |w| {
-            var sup = std.json.ObjectMap.empty;
-            try sup.put(tmp, "kind", .{ .string = "external" });
-            try sup.put(tmp, "justification", .{ .string = w.reason });
+        if (g.waived) {
             var sups = std.json.Array.init(tmp);
-            try sups.append(.{ .object = sup });
+            var seen = std.StringHashMapUnmanaged(void).empty;
+            for (g.members) |m| {
+                const w = ordered[m].waiver.?;
+                if ((try seen.getOrPut(tmp, w.reason)).found_existing) continue;
+                var sup = std.json.ObjectMap.empty;
+                try sup.put(tmp, "kind", .{ .string = "external" });
+                try sup.put(tmp, "justification", .{ .string = w.reason });
+                try sups.append(.{ .object = sup });
+            }
             try res.put(tmp, "suppressions", .{ .array = sups });
         }
         try results.append(.{ .object = res });
