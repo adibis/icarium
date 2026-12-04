@@ -44,15 +44,10 @@ destinations.
 
 ## Tier-3: full EarlGrey top
 
-The 983 MB flat top (178,656 sources) checks streamed in 65
-minutes: 637,274 chunks, peak RSS 14.8 GB, measured before
-CDC-010 learned to flag plain muxes that switch asynchronous
-clocks. With that rule, v0.2.0 reports 2,080,199 findings
-across 18 rules, 102,418 of them CDC-010. Folded by destination
-signal they are 144,753 report entries; CDC-010 does not fold,
-since each flagged mux cell is its own destination, and is
-102,414 of them. Streaming caps memory at one pair budget
-instead of the widest broadcast (see
+The 983 MB flat top (178,656 sources) checks streamed in 58
+minutes at a peak RSS of 8.2 GB. It reports 1,978,591 findings
+across 18 rules, which fold to 43,213 destinations. Streaming
+caps memory at one pair budget instead of the widest broadcast (see
 [Streaming]({{% relref "docs/dev/streaming.md" %}})). 63 flops
 stay unknown (unassignable to any declared clock): 28 undriven
 analog and scan-gated pins, plus 35 scan-muxed clocks whose

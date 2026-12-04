@@ -53,10 +53,9 @@ or both of its endpoints.
 | design | waived violations | both endpoints | one endpoint | rule only | missed | icarium findings | destinations |
 | ------ | ----------------: | -------------: | -----------: | --------: | -----: | ---------------: | -----------: |
 | 5 OpenTitan blocks | 21 | 9 | 10 | 2 | 0 | 39,739 | 1,102 |
-| full EarlGrey top | 444 | 49 | 220 | 174 | 0 | 2,080,199 | 144,753 |
+| full EarlGrey top | 444 | 49 | 220 | 174 | 0 | 1,978,591 | 43,213 |
 
 "Rule only" means the expected rule fired in that design, but not on the waived signals; the one remaining top entry is a known modeling gap.
 Reports list destinations: every finding on one destination signal folds into one entry,
-bits of a register together. On the full top, 102,414 of the destinations are CDC-010 clock
-muxes, one per mux cell. Full method and per-block numbers are on the
+bits of a register together. Full method and per-block numbers are on the
 [benchmarks page]({{% relref "docs/benchmarks.md" %}}).
