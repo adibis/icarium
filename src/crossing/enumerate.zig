@@ -1037,15 +1037,24 @@ const Enumerator = struct {
 
     // Async when any leg pair is async: a muxed clock is only as
     // synchronous as its least synchronous leg. Unknown forces true.
+    // Pairs that never meet still count here, so the crossing is
+    // kept and CDC-026 can record them as exclusive.
     fn asyncFor(en: *Enumerator, pr: Pair) bool {
-        return en.asyncWhen(pr, true);
+        return en.asyncWhen(pr, .{ .undeclared = true });
     }
 
+    // The flag rules act on: only leg pairs that can meet count.
     fn declaredAsyncFor(en: *Enumerator, pr: Pair) bool {
-        return en.asyncWhen(pr, false);
+        return en.asyncWhen(pr, .{ .undeclared = false, .skip_exclusive = true });
     }
 
-    fn asyncWhen(en: *Enumerator, pr: Pair, undeclared: bool) bool {
+    const When = struct {
+        undeclared: bool,
+        skip_exclusive: bool = false,
+    };
+
+    fn asyncWhen(en: *Enumerator, pr: Pair, when: When) bool {
+        const undeclared = when.undeclared;
         // Same net beats every doubt, unknown included: one wire
         // is one edge. Opaque sources and port ends skip the guard.
         if (pr.src_cell) |sc| {
@@ -1071,8 +1080,13 @@ const Enumerator = struct {
         if (pr.src_cell != null) {
             const src = en.srcDomain(pr) orelse return true;
             if (std.mem.eql(u8, src.name, "unknown")) return true;
-            for (src.legs) |sl| {
-                for (dst.legs) |dl| {
+            for (src.legs, 0..) |sl, i| {
+                const ssel: ?clock.trace.LegSel = if (i < src.sels.len) src.sels[i] else null;
+                for (dst.legs, 0..) |dl, j| {
+                    // Muxes sharing a select take the same side: a leg
+                    // pair from opposite sides never meets.
+                    const dsel: ?clock.trace.LegSel = if (j < dst.sels.len) dst.sels[j] else null;
+                    if (when.skip_exclusive and clock.trace.exclusive(en.mod, ssel, dsel)) continue;
                     if (en.model.asyncWhen(sl, dl, undeclared)) return true;
                 }
             }
