@@ -40,10 +40,17 @@ def parse_rules_doc(path):
 
 def load_fixture(r):
     d = os.path.join(ROOT, r["fixdir"])
-    man = json.load(open(os.path.join(d, "manifest.json")))
+    raw = json.load(open(os.path.join(d, "manifest.json")))
+    # An entry is a rule list, or an object holding one beside the check
+    # flags fixtures/run.sh passes; the page must show those flags too.
+    man = {f: (e["rules"] if isinstance(e, dict) else e) for f, e in raw.items()}
+    flags = {f: f"--sync-depth {e['sync-depth']}" for f, e in raw.items()
+             if isinstance(e, dict) and "sync-depth" in e}
     bad = sorted(f for f, rs in man.items() if r["id"] in rs)
-    good = sorted(f for f, rs in man.items() if not rs)
-    return d, bad, good
+    # Passing means silent for this rule: a fixture can expect other
+    # rules (a CDC-026 note beside a clean CDC-001) and still be one.
+    good = sorted(f for f, rs in man.items() if r["id"] not in rs)
+    return d, bad, good, flags
 
 
 def codeblock(path):
@@ -55,7 +62,8 @@ def sdcblock(path):
 
 
 def page(r, weight):
-    d, bad, good = load_fixture(r)
+    d, bad, good, flags = load_fixture(r)
+    with_flags = lambda f: f" with `{flags[f]}`" if f in flags else ""
     # Bare (* mark *) reads as emphasis; code-span it.
     doc = re.sub(r"\(\* ([a-z_]+) \*\)", r"`(* \1 *)`", r["doc"])
     L = ["---", f"title: \"{r['id']}: {r['title']}\"", f"linkTitle: \"{r['id']} {r['title']}\"",
@@ -69,18 +77,18 @@ def page(r, weight):
     if bad:
         L += ["## Failing example", ""]
         b = bad[0]
-        L += [f"`fixtures/{r['id']}/{b}`:", "", codeblock(os.path.join(d, b)), ""]
+        L += [f"`fixtures/{r['id']}/{b}`{with_flags(b)}:", "", codeblock(os.path.join(d, b)), ""]
         s = os.path.splitext(b)[0] + ".sdc"
         if os.path.exists(os.path.join(d, s)):
             L += [f"with `fixtures/{r['id']}/{s}`:", "", sdcblock(os.path.join(d, s)), ""]
         if len(bad) > 1:
-            rest = ", ".join(f"`{f}`" for f in bad[1:])
+            rest = ", ".join(f"`{f}`{with_flags(f)}" for f in bad[1:])
             L += [f"More failing cases: {rest}.", ""]
     if good:
         L += ["## Passing examples", ""]
         for g in good:
             why = os.path.splitext(g)[0].replace("good_", "").replace("_", " ")
-            L += [f"- `{g}` — clean ({why})"]
+            L += [f"- `{g}` — clean{with_flags(g)} ({why})"]
         L += [""]
     return "\n".join(L)
 
