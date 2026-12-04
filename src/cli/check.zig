@@ -33,6 +33,8 @@ pub const usage =
     \\      --skip IDS          comma-separated rule blocklist
     \\      --format FMT        text (default), ids, json, sarif, or toon
     \\      --minify            minified json (with --format json)
+    \\      --ungrouped         one text line per finding, not one per
+    \\                          destination signal
     \\      --emit-domain-map FILE  write clock-domain map alongside (no --stream)
     \\      --emit-reset-domain-map FILE  write reset-domain map alongside
     \\      --waivers FILE        native waivers to apply
@@ -60,6 +62,7 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
     var skip_s: ?[]const u8 = null;
     var format: []const u8 = "text";
     var minify = false;
+    var ungrouped = false;
     var domain_map_path: ?[]const u8 = null;
     var reset_map_path: ?[]const u8 = null;
     var baseline_path: ?[]const u8 = null;
@@ -122,6 +125,8 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
             heuristic = false;
         } else if (std.mem.eql(u8, a, "--minify")) {
             minify = true;
+        } else if (std.mem.eql(u8, a, "--ungrouped")) {
+            ungrouped = true;
         } else if (std.mem.eql(u8, a, "--emit-domain-map") and i + 1 < argv.len) {
             domain_map_path = argv[i + 1];
             i += 1;
@@ -467,7 +472,7 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
 
     switch (fmt) {
         .json => findings_json.writeJsonOptions(scratch, out, &mod, findings, unmatched, carried, .{ .minify = minify }) catch return 3,
-        .text => report_text.writeText(scratch, out, &mod, findings, carried) catch return 3,
+        .text => report_text.writeTextOptions(scratch, out, &mod, findings, carried, .{ .fold = !ungrouped }) catch return 3,
         .sarif => sarif.writeSarif(scratch, out, &mod, findings, tool_version) catch return 3,
         .toon => toon.writeFindingsToon(scratch, out, &mod, findings) catch return 3,
         .ids => for (findings) |f| {

@@ -86,6 +86,8 @@ usage: icarium <command>
       --skip IDS          comma-separated rule blocklist
       --format FMT        text (default), ids, json, sarif, or toon
       --minify            minified json (with --format json)
+      --ungrouped         one text line per finding, not one per
+                          destination signal
       --emit-domain-map FILE  write clock-domain map alongside (no --stream)
       --emit-reset-domain-map FILE  write reset-domain map alongside
       --waivers FILE        native waivers to apply
