@@ -17,7 +17,8 @@ pub const rule = registry.Rule{
     \\A bit that drives a flop clock (or an SDC clock port) also feeds
     \\a non-clock input: clocks ride low-skew networks and sampling
     \\them as data breaks STA. Clock-distribution cells, clock pins,
-    \\and off-chip forwarding are exempt; the rest is a wiring bug.
+    \\off-chip forwarding, and a divider reading its own output to
+    \\count are exempt; the rest is a wiring bug.
     ,
     .honors = &.{},
     .check_all = checkAll,

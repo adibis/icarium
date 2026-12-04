@@ -172,7 +172,7 @@ const golden =
     \\                "text": "Clock signal used as data"
     \\              },
     \\              "fullDescription": {
-    \\                "text": "A bit that drives a flop clock (or an SDC clock port) also feeds\na non-clock input: clocks ride low-skew networks and sampling\nthem as data breaks STA. Clock-distribution cells, clock pins,\nand off-chip forwarding are exempt; the rest is a wiring bug."
+    \\                "text": "A bit that drives a flop clock (or an SDC clock port) also feeds\na non-clock input: clocks ride low-skew networks and sampling\nthem as data breaks STA. Clock-distribution cells, clock pins,\noff-chip forwarding, and a divider reading its own output to\ncount are exempt; the rest is a wiring bug."
     \\              },
     \\              "defaultConfiguration": {
     \\                "level": "error"
