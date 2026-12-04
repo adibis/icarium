@@ -1,5 +1,19 @@
 # Release notes
 
+## Unreleased
+
+- **One line per destination.** Text, SARIF and TOON reports fold every finding that
+  lands on one destination signal into one entry, with bits of a register together on
+  both ends, and name the sources (`data[7:0] @ ...: 12 findings from cfg_q[7:0], ...`).
+  On OpenTitan's spi_device, 39,290 findings become 770 lines. Waived findings fold
+  apart from open ones. `--ungrouped` lists every finding as before. Waivers, pragmas, baselines and the exit status still judge each
+  finding, and `--format ids` is unchanged.
+- **Findings schema 1.2** keeps one JSON item per finding, now ordered by destination,
+  and adds each rule's `destinations`: the folded view, naming its items by `first` and
+  `count`, with its sources. `summary.destinations` counts them.
+- A rule's header in the text report takes the most severe of its findings, as JSON
+  already did.
+
 ## v0.2.0
 
 - **One command.** `icarium check --top T --sdc c.sdc rtl/*.sv` elaborates with Yosys
