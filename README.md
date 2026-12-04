@@ -86,7 +86,7 @@ open ground truths:
 icarium is young. Known limitations, all on the roadmap:
 
 - Crossings are still analyzed bit pair by bit pair, so the full EarlGrey
-  top takes about 70 minutes; reports fold the results by destination.
+  top takes about an hour; reports fold the results by destination.
 
 Release notes are in [NOTES.md](NOTES.md).
 
