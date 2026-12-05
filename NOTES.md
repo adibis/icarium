@@ -14,9 +14,11 @@
 - A rule's header in the text report takes the most severe of its findings, as JSON
   already did.
 - **CDC-010 stops calling data muxes clock muxes.** A latch-based clock gate pulled its
-  whole enable cone (register fields, FSMs) into the clock network, so every data mux
-  there was judged as a clock mux. On the full EarlGrey top, CDC-010 drops from 102,418
-  findings to 882.
+  whole enable cone (register fields, FSMs) into the clock network, and a clock carried
+  in a struct made every other field of it a clock, so data muxes there were judged as
+  clock muxes switching between their data sources' domains. The clock network now
+  stops at flops and latches and follows one lane through buffers, gates and muxes. On
+  the full EarlGrey top, CDC-010 drops from 102,418 findings to 2.
 - **CDC-008 sees clocks read as data behind flops.** The same over-wide network hid
   them; on EarlGrey it now reports the I3C detectors that sample SCL on SDA edges. A
   divider reading its own output to count stays silent.
