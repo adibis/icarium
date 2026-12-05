@@ -129,9 +129,22 @@ pub fn clockNetworkCells(
         try seen.put(alloc, bit, {});
         const drv = mod.driver_of.get(bit) orelse continue;
         const ci = drv.cell orelse continue;
+        const dc = mod.cells[ci];
+        // Buffers and inverters pass one lane: a wide one carries a
+        // whole struct, and a clock in one field makes no other field
+        // a clock. Each clock lane walks on its own, so the cell may
+        // be reached again through another.
+        if (clock.cells.isTransparent(dc.type)) {
+            try cells.put(alloc, ci, {});
+            const lane = clock.trace.outBitIndex(dc, bit) orelse continue;
+            for (dc.ports) |p| {
+                if (p.direction == .output or lane >= p.bits.len) continue;
+                if (p.bits[lane] == .sig) try frontier.append(alloc, p.bits[lane].sig);
+            }
+            continue;
+        }
         if (cells.contains(ci)) continue;
         try cells.put(alloc, ci, {});
-        const dc = mod.cells[ci];
         // A flop or latch driving a clock is a divider or a gate's
         // enable latch: a divider's clock pin already seeds the walk,
         // and behind an enable latch lies enable logic, not clock.

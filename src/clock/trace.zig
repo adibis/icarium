@@ -310,7 +310,7 @@ fn claimNetBits(
 
 // Bitwise gates resolve per position: the output index picks
 // the matching leg bit on every input port.
-fn outBitIndex(c: ir.types.Cell, bit: u32) ?usize {
+pub fn outBitIndex(c: ir.types.Cell, bit: u32) ?usize {
     for (c.ports) |p| {
         if (p.direction != .output) continue;
         for (p.bits, 0..) |b, i| {

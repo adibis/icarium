@@ -637,6 +637,52 @@ test "a port select async to every gated clock fires CDC-010" {
     }
 }
 
+// A data mux's output rides lane 1 of a wide buffer whose lane 0 is
+// clock ca, as a struct field beside a clock does after flattening.
+const lane_buf =
+    \\{
+    \\  "modules": {
+    \\    "top": {
+    \\      "ports": {
+    \\        "ca": {"direction": "input", "bits": [2]},
+    \\        "cb": {"direction": "input", "bits": [3]},
+    \\        "sel": {"direction": "input", "bits": [4]},
+    \\        "d0": {"direction": "input", "bits": [5]},
+    \\        "d1": {"direction": "input", "bits": [6]},
+    \\        "d": {"direction": "input", "bits": [7]},
+    \\        "q": {"direction": "output", "bits": [8]}
+    \\      },
+    \\      "cells": {
+    \\        "r0": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [2], "D": [5], "Q": [10]}},
+    \\        "r1": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [3], "D": [6], "Q": [11]}},
+    \\        "s": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [2], "D": [4], "Q": [12]}},
+    \\        "mx": {"type": "$mux", "port_directions": {"A": "input", "B": "input", "S": "input", "Y": "output"}, "connections": {"A": [10], "B": [11], "S": [12], "Y": [13]}},
+    \\        "bb": {"type": "$buf", "port_directions": {"A": "input", "Y": "output"}, "connections": {"A": [2, 13], "Y": [20, 21]}},
+    \\        "leaf": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [20], "D": [7], "Q": [8]}},
+    \\        "use": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [2], "D": [21], "Q": [22]}}
+    \\      }
+    \\    }
+    \\  }
+    \\}
+;
+
+const lane_buf_sdc =
+    \\create_clock -name ca -period 10 [get_ports ca]
+    \\create_clock -name cb -period 7 [get_ports cb]
+    \\set_clock_groups -asynchronous -group {ca} -group {cb}
+    \\set_input_delay -clock ca 1.0 [get_ports sel]
+    \\set_input_delay -clock ca 1.0 [get_ports d0]
+    \\set_input_delay -clock cb 1.0 [get_ports d1]
+    \\set_input_delay -clock ca 1.0 [get_ports d]
+;
+
+test "a clock lane in a wide buffer does not make its neighbors clocks" {
+    var l = try loadAll(lane_buf, lane_buf_sdc);
+    defer freeAll(&l);
+    const fs = try checkAll(&l);
+    try std.testing.expectEqual(@as(usize, 0), countRule(fs, "CDC-010"));
+}
+
 fn onlySwitchFinding(fs: []const rule.finding.Finding) !void {
     try std.testing.expectEqual(@as(usize, 1), countRule(fs, "CDC-010"));
     for (fs) |f| {
