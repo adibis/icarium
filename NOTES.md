@@ -19,6 +19,9 @@
   clock muxes switching between their data sources' domains. The clock network now
   stops at flops and latches and follows one lane through buffers, gates and muxes. On
   the full EarlGrey top, CDC-010 drops from 102,418 findings to 2.
+- **CDC-010 judges a clock gate's enable latch by its enable.** It used to take the
+  latch's clock pin as the control, so an enable fed partly from an asynchronous domain
+  went unreported. A `cdc_static` enable source now excuses the gate.
 - **CDC-008 sees clocks read as data behind flops.** The same over-wide network hid
   them; on EarlGrey it now reports the I3C detectors that sample SCL on SDA edges. A
   divider reading its own output to count stays silent.
