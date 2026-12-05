@@ -683,6 +683,51 @@ test "a clock lane in a wide buffer does not make its neighbors clocks" {
     try std.testing.expectEqual(@as(usize, 0), countRule(fs, "CDC-010"));
 }
 
+// A 2-bit mux picks between two {tck, data} structs: both clock lanes
+// carry the same tck, and only the data lanes come from async flops.
+const lane_mux =
+    \\{
+    \\  "modules": {
+    \\    "top": {
+    \\      "ports": {
+    \\        "tck": {"direction": "input", "bits": [2]},
+    \\        "ca": {"direction": "input", "bits": [3]},
+    \\        "cb": {"direction": "input", "bits": [4]},
+    \\        "sel": {"direction": "input", "bits": [5]},
+    \\        "d0": {"direction": "input", "bits": [6]},
+    \\        "d1": {"direction": "input", "bits": [7]},
+    \\        "d": {"direction": "input", "bits": [8]},
+    \\        "q": {"direction": "output", "bits": [9]}
+    \\      },
+    \\      "cells": {
+    \\        "r0": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [3], "D": [6], "Q": [10]}},
+    \\        "r1": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [4], "D": [7], "Q": [11]}},
+    \\        "mx": {"type": "$mux", "port_directions": {"A": "input", "B": "input", "S": "input", "Y": "output"}, "connections": {"A": [2, 10], "B": [2, 11], "S": [5], "Y": [20, 21]}},
+    \\        "leaf": {"type": "$dff", "port_directions": {"CLK": "input", "D": "input", "Q": "output"}, "connections": {"CLK": [20], "D": [8], "Q": [9]}}
+    \\      }
+    \\    }
+    \\  }
+    \\}
+;
+
+const lane_mux_sdc =
+    \\create_clock -name tck -period 20 [get_ports tck]
+    \\create_clock -name ca -period 10 [get_ports ca]
+    \\create_clock -name cb -period 7 [get_ports cb]
+    \\set_clock_groups -asynchronous -group {tck} -group {ca} -group {cb}
+    \\set_input_delay -clock tck 1.0 [get_ports sel]
+    \\set_input_delay -clock ca 1.0 [get_ports d0]
+    \\set_input_delay -clock cb 1.0 [get_ports d1]
+    \\set_input_delay -clock tck 1.0 [get_ports d]
+;
+
+test "a wide mux takes its clock legs from its clock lanes only" {
+    var l = try loadAll(lane_mux, lane_mux_sdc);
+    defer freeAll(&l);
+    const fs = try checkAll(&l);
+    try std.testing.expectEqual(@as(usize, 0), countRule(fs, "CDC-010"));
+}
+
 fn onlySwitchFinding(fs: []const rule.finding.Finding) !void {
     try std.testing.expectEqual(@as(usize, 1), countRule(fs, "CDC-010"));
     for (fs) |f| {

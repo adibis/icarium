@@ -54,6 +54,25 @@ pub fn isInverting(cell_type: []const u8) bool {
     return inverting.get(cell_type) != null;
 }
 
+// Output lane i depends only on lane i of each data input (a $mux
+// select is control, not data). Walks through these follow the lane
+// they arrived on: slang buffers whole structs and buses, so a clock
+// in one lane must not make its neighbors clocks.
+const bitwise = std.StaticStringMap(void).initComptime(.{
+    .{ "$buf", {} },
+    .{ "$not", {} },
+    .{ "$pos", {} },
+    .{ "$and", {} },
+    .{ "$or", {} },
+    .{ "$xor", {} },
+    .{ "$xnor", {} },
+    .{ "$mux", {} },
+});
+
+pub fn isBitwise(cell_type: []const u8) bool {
+    return bitwise.get(cell_type) != null;
+}
+
 // Clock-path structure with dedicated handling: muxes select
 // between clock legs, gates AND enables onto one clock leg.
 const clock_mux = std.StaticStringMap(void).initComptime(.{

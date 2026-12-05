@@ -104,12 +104,18 @@ pub fn collectBuses(
     return out.toOwnedSlice(alloc);
 }
 
-// Cells whose output transitively drives a flop clock. Reading
-// a clock on their inputs is distribution, never a bug.
-pub fn clockNetworkCells(
+// The clock network: every bit on a path back from a flop clock,
+// and the cells driving them. Reading a clock on a network cell's
+// inputs is distribution, never a bug.
+pub const ClockNetwork = struct {
+    cells: std.AutoHashMapUnmanaged(usize, void),
+    bits: std.AutoHashMapUnmanaged(u32, void),
+};
+
+pub fn clockNetwork(
     alloc: std.mem.Allocator,
     mod: *const ir.types.Module,
-) error{OutOfMemory}!std.AutoHashMapUnmanaged(usize, void) {
+) error{OutOfMemory}!ClockNetwork {
     var cells = std.AutoHashMapUnmanaged(usize, void).empty;
     var seen = std.AutoHashMapUnmanaged(u32, void).empty;
     var frontier = std.ArrayListUnmanaged(u32).empty;
@@ -130,35 +136,54 @@ pub fn clockNetworkCells(
         const drv = mod.driver_of.get(bit) orelse continue;
         const ci = drv.cell orelse continue;
         const dc = mod.cells[ci];
-        // Buffers and inverters pass one lane: a wide one carries a
-        // whole struct, and a clock in one field makes no other field
-        // a clock. Each clock lane walks on its own, so the cell may
-        // be reached again through another.
-        if (clock.cells.isTransparent(dc.type)) {
-            try cells.put(alloc, ci, {});
-            const lane = clock.trace.outBitIndex(dc, bit) orelse continue;
-            for (dc.ports) |p| {
-                if (p.direction == .output or lane >= p.bits.len) continue;
-                if (p.bits[lane] == .sig) try frontier.append(alloc, p.bits[lane].sig);
-            }
-            continue;
-        }
-        if (cells.contains(ci)) continue;
-        try cells.put(alloc, ci, {});
+        // A lane-wise cell is walked once per clock lane through it;
+        // any other cell once, since every input feeds every output.
+        const seen_cell = (try cells.getOrPut(alloc, ci)).found_existing;
+        if (seen_cell and !lanewise(dc.type)) continue;
         // A flop or latch driving a clock is a divider or a gate's
         // enable latch: a divider's clock pin already seeds the walk,
         // and behind an enable latch lies enable logic, not clock.
         if (clock.cells.isSequential(dc.type)) continue;
-        for (dc.ports) |p| {
-            if (p.direction == .output) continue;
-            // A mux select picks a clock leg; it never carries one.
-            if (clock.cells.isClockMux(dc.type) and std.mem.eql(u8, p.name, "S")) continue;
-            for (p.bits) |b| {
-                if (b == .sig) try frontier.append(alloc, b.sig);
-            }
+        try clockInputBits(alloc, dc, bit, &.{}, &frontier);
+    }
+    return .{ .cells = cells, .bits = seen };
+}
+
+fn named(name: []const u8, names: []const []const u8) bool {
+    for (names) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
+fn lanewise(cell_type: []const u8) bool {
+    return clock.cells.isBitwise(cell_type) or clock.cells.isTransparent(cell_type);
+}
+
+// The input bits a clock on output `bit` can come from: that lane
+// of each data input for a lane-wise cell, every input otherwise,
+// and never a mux select, which picks a clock but carries none.
+// Pins named in `skip` are left out too.
+pub fn clockInputBits(
+    alloc: std.mem.Allocator,
+    c: ir.types.Cell,
+    bit: u32,
+    skip: []const []const u8,
+    out: *std.ArrayListUnmanaged(u32),
+) error{OutOfMemory}!void {
+    const lane = if (lanewise(c.type)) clock.trace.outBitIndex(c, bit) else null;
+    for (c.ports) |p| {
+        if (p.direction == .output) continue;
+        if (clock.cells.isClockMux(c.type) and std.mem.eql(u8, p.name, "S")) continue;
+        if (named(p.name, skip)) continue;
+        if (lane) |l| {
+            if (l < p.bits.len and p.bits[l] == .sig) try out.append(alloc, p.bits[l].sig);
+            continue;
+        }
+        for (p.bits) |b| {
+            if (b == .sig) try out.append(alloc, b.sig);
         }
     }
-    return cells;
 }
 
 const FaninBit = struct { bit: u32, depth: u8 };

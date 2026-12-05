@@ -38,7 +38,8 @@ pub fn checkAll(ctx: *context.Context) error{OutOfMemory}![]finding.Finding {
     const parent = backing.allocator();
     var hood = std.heap.ArenaAllocator.init(parent);
     defer hood.deinit();
-    const net_cells = try context.clockNetworkCells(hood.allocator(), mod);
+    const net = try context.clockNetwork(hood.allocator(), mod);
+    const net_cells = net.cells;
     var scratch = std.heap.ArenaAllocator.init(parent);
     defer scratch.deinit();
     var out = std.ArrayListUnmanaged(finding.Finding).empty;
@@ -50,7 +51,7 @@ pub fn checkAll(ctx: *context.Context) error{OutOfMemory}![]finding.Finding {
         const alloc = scratch.allocator();
         const ctrls = controlPins(ctx, alloc, c);
         if (ctrls.len == 0) continue;
-        const gated = try clockInputDomains(ctx, alloc, ci, ctrls);
+        const gated = try clockInputDomains(ctx, alloc, ci, ctrls, &net.bits);
         if (gated.cells.items.len == 0 and gated.clocks.items.len == 0) continue;
         for (ctrls) |cp| {
             const bits = c.portBits(cp) orelse continue;
@@ -184,24 +185,29 @@ const GatedDomains = struct {
 
 // Clock sources behind non-control inputs: flop cells plus SDC
 // clock ports. Nothing classifiable means silence, not a guess.
+// Only the cell's clock lanes count: a wide mux of structs also
+// carries data, and its data sources are no clocks it switches.
 fn clockInputDomains(
     ctx: *context.Context,
     alloc: std.mem.Allocator,
     ci: usize,
     ctrls: []const []const u8,
+    net_bits: *const std.AutoHashMapUnmanaged(u32, void),
 ) error{OutOfMemory}!GatedDomains {
     const mod = ctx.mod;
     var cells = std.ArrayListUnmanaged(usize).empty;
     var clocks = std.ArrayListUnmanaged([]const u8).empty;
     var seen = std.AutoHashMapUnmanaged(u32, void).empty;
     var frontier = std.ArrayListUnmanaged(FrontierBit).empty;
+    var step = std.ArrayListUnmanaged(u32).empty;
     for (mod.cells[ci].ports) |p| {
-        if (p.direction == .output) continue;
-        if (isCtrl(p.name, ctrls)) continue;
-        for (p.bits) |b| {
-            if (b == .sig) try frontier.append(alloc, .{ .bit = b.sig, .depth = 0 });
+        if (p.direction != .output) continue;
+        for (p.bits) |ob| {
+            if (ob != .sig or !net_bits.contains(ob.sig)) continue;
+            try context.clockInputBits(alloc, mod.cells[ci], ob.sig, ctrls, &step);
         }
     }
+    for (step.items) |b| try frontier.append(alloc, .{ .bit = b, .depth = 0 });
     var head: usize = 0;
     while (head < frontier.items.len) : (head += 1) {
         const fb = frontier.items[head];
@@ -224,21 +230,11 @@ fn clockInputDomains(
             continue;
         }
         if (fb.depth >= 12) continue;
-        for (mod.cells[sci].ports) |p| {
-            if (p.direction == .output) continue;
-            for (p.bits) |b| {
-                if (b == .sig) try frontier.append(alloc, .{ .bit = b.sig, .depth = fb.depth + 1 });
-            }
-        }
+        step.clearRetainingCapacity();
+        try context.clockInputBits(alloc, mod.cells[sci], fb.bit, &.{}, &step);
+        for (step.items) |b| try frontier.append(alloc, .{ .bit = b, .depth = fb.depth + 1 });
     }
     return .{ .cells = cells, .clocks = clocks };
-}
-
-fn isCtrl(name: []const u8, ctrls: []const []const u8) bool {
-    for (ctrls) |c| {
-        if (std.mem.eql(u8, c, name)) return true;
-    }
-    return false;
 }
 
 // Async to every gated clock on every leg: one synchronous pair

@@ -53,7 +53,8 @@ pub fn checkAll(ctx: *context.Context) error{OutOfMemory}![]finding.Finding {
     const parent = backing.allocator();
     var scratch = std.heap.ArenaAllocator.init(parent);
     defer scratch.deinit();
-    const net_cells = try context.clockNetworkCells(parent, ctx.mod);
+    const net = try context.clockNetwork(parent, ctx.mod);
+    const net_cells = net.cells;
 
     var out = std.ArrayListUnmanaged(finding.Finding).empty;
     var seen = std.AutoHashMapUnmanaged(Triple, void).empty;
