@@ -68,6 +68,8 @@ pub fn checkAll(ctx: *context.Context) error{OutOfMemory}![]finding.Finding {
             for (fanin.items) |src| {
                 if (prev == src) continue;
                 prev = src;
+                // A static source never moves while the clock runs.
+                if (ctx.marks.hasStatic(mod.cells[src].name)) continue;
                 const sdom = ctx.table.domainOf(src) orelse continue;
                 if (std.mem.eql(u8, sdom.name, "unknown")) continue;
                 if (!allAsync(ctx, sdom, gated)) continue;
@@ -117,6 +119,7 @@ fn portDriven(
         }
     }.less);
     for (pfan) |pn| {
+        if (ctx.marks.hasStatic(pn)) continue;
         const pclk = sdc.model.portClock(ctx.model, pn) orelse sdc.model.rootClock(ctx.model, pn) orelse continue;
         var legs = [_][]const u8{pclk};
         const sdom = clock.trace.Domain{
@@ -139,10 +142,12 @@ fn portDriven(
     }
 }
 
+// A latch in the clock network is a clock gate's enable latch: its
+// EN pin carries the gated clock and D is the enable, the control.
 const explicit_controls = std.StaticStringMap([]const []const u8).initComptime(.{
     .{ "$mux", &.{"S"} },
     .{ "$dffe", &.{"EN"} },
-    .{ "$dlatch", &.{"EN"} },
+    .{ "$dlatch", &.{"D"} },
     .{ "$_MUX_", &.{"S"} },
     .{ "$_MUX4_", &.{ "S", "T" } },
     .{ "$_MUX8_", &.{ "S", "T", "U" } },
@@ -161,8 +166,8 @@ const heuristic_pins = std.StaticStringMap(void).initComptime(.{
 // guessing for library cells. Buffers fall through pinless.
 fn controlPins(ctx: *context.Context, alloc: std.mem.Allocator, c: ir.types.Cell) []const []const u8 {
     if (explicit_controls.get(c.type)) |pins| return pins;
-    if (std.mem.startsWith(u8, c.type, "$_DLATCH") or
-        std.mem.startsWith(u8, c.type, "$_DFFE_") or
+    if (std.mem.startsWith(u8, c.type, "$_DLATCH")) return &.{"D"};
+    if (std.mem.startsWith(u8, c.type, "$_DFFE_") or
         std.mem.startsWith(u8, c.type, "$_SDFFE_")) return &.{"E"};
     if (!ctx.cfg.cdc010_heuristic) return &.{};
     var matches = std.ArrayListUnmanaged([]const u8).empty;

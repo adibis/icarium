@@ -1,1 +1,1 @@
-{"bad_async_mux_select.sv":["CDC-010","CDC-026"],"bad_shared_clock_select.sv":["CDC-010","CDC-026"],"bad_shared_port_select.sv":["CDC-010","CDC-026"],"good_enable_data_mux.sv":[],"good_glitch_free_mux.sv":["CDC-024"],"good_static_select.sv":[]}
+{"bad_async_mux_select.sv":["CDC-010","CDC-026"],"bad_enable_latch_async_source.sv":["CDC-010"],"bad_shared_clock_select.sv":["CDC-010","CDC-026"],"bad_shared_port_select.sv":["CDC-010","CDC-026"],"good_enable_data_mux.sv":[],"good_glitch_free_mux.sv":["CDC-024"],"good_static_select.sv":[]}
