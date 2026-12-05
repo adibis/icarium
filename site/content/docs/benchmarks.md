@@ -45,8 +45,8 @@ destinations.
 ## Tier-3: full EarlGrey top
 
 The 983 MB flat top (178,656 sources) checks streamed in 58
-minutes at a peak RSS of 8.2 GB. It reports 1,978,591 findings
-across 18 rules, which fold to 43,213 destinations. Streaming
+minutes at a peak RSS of 8.2 GB. It reports 1,977,711 findings
+across 18 rules, which fold to 42,333 destinations. Streaming
 caps memory at one pair budget instead of the widest broadcast (see
 [Streaming]({{% relref "docs/dev/streaming.md" %}})). 63 flops
 stay unknown (unassignable to any declared clock): 28 undriven
