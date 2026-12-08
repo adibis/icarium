@@ -51,6 +51,8 @@ pub const usage =
     \\      --stream-chunk N    sources per chunk (default 256)
     \\      --pair-budget N     pairs per chunk (default 2000000)
     \\      --progress          per-chunk counts on stderr
+    \\      --work              crossing-walk work counts on stderr, for
+    \\                          performance tests that must not time
     \\
 ;
 
@@ -75,6 +77,7 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
     var stream_chunk: usize = 256;
     var pair_budget: usize = 2000000;
     var progress = false;
+    var show_work = false;
     var sync_depth: u32 = 2;
     var depth_threshold: u32 = 4;
     var heuristic = true;
@@ -152,6 +155,8 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
             stream = true;
         } else if (std.mem.eql(u8, a, "--progress")) {
             progress = true;
+        } else if (std.mem.eql(u8, a, "--work")) {
+            show_work = true;
         } else if (std.mem.eql(u8, a, "--pair-budget") and i + 1 < argv.len) {
             pair_budget = std.fmt.parseInt(usize, argv[i + 1], 10) catch {
                 err.print("check: bad --pair-budget: {s}\n", .{argv[i + 1]}) catch {};
@@ -359,11 +364,13 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
                 .cfg = cfg,
                 .alloc = scratch,
             };
+            if (show_work) printWork(err, st.work);
             st.run.runPass(&tail, only_arg, skip_arg, .once) catch return 3;
             st.run.runPass(&tail, only_arg, skip_arg, .finish) catch return 3;
             sortFindings(st.run.out.items);
             findings = st.run.out.toOwnedSlice(scratch) catch return 3;
         } else {
+            if (show_work) printWork(err, report.?.work);
             const buses = rule.context.collectBuses(tail_arena.allocator(), report.?.crossings) catch return 3;
             var ctx = rule.context.Context{
                 .mod = &mod,
@@ -506,10 +513,12 @@ const StreamState = struct {
     skip: ?[]const []const u8,
     chunks: usize = 0,
     progress: bool = false,
+    work: crossing.enumerate.Work = .{},
 
     fn onBatch(st: *StreamState, batch: crossing.enumerate.Batch) error{OutOfMemory}!void {
         const crossings = batch.crossings;
         st.chunks += 1;
+        st.work.add(batch.work);
         if (st.progress) std.debug.print("stream: chunk {d} pairs {d} crossings {d} findings {d}\n", .{ st.chunks, batch.pairs, crossings.len, st.run.out.items.len });
         // Batch transients die here, rooted at the real
         // allocator: an arena child of scratch would retain.
@@ -535,6 +544,11 @@ const StreamState = struct {
         if (batch.range_last) try st.run.endRange(&ctx, st.only, st.skip);
     }
 };
+
+// One line, key=value, so tests read it without parsing prose.
+fn printWork(err: anytype, w: crossing.enumerate.Work) void {
+    err.print("work: bits={d} edges={d} pairs={d}\n", .{ w.bits, w.edges, w.pairs }) catch {};
+}
 
 fn sortFindings(findings: []rule.finding.Finding) void {
     std.mem.sort(rule.finding.Finding, findings, {}, rule.finding.Finding.less);

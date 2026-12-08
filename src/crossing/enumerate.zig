@@ -46,6 +46,25 @@ pub const Crossing = struct {
     dst_loc: []const u8,
 };
 
+// Work the crossing walk did, counted rather than timed so a
+// regression shows on any machine. Each source's walk resets its own
+// visit state, so the totals do not depend on how sources split
+// across threads.
+pub const Work = struct {
+    // Bits taken off a walk frontier.
+    bits: u64 = 0,
+    // Loads scanned from those bits: the walk's real cost.
+    edges: u64 = 0,
+    // Source-to-sink pairs the walk produced.
+    pairs: u64 = 0,
+
+    pub fn add(a: *Work, b: Work) void {
+        a.bits += b.bits;
+        a.edges += b.edges;
+        a.pairs += b.pairs;
+    }
+};
+
 pub const Report = struct {
     // Heap-owned, matching Module: copying a live arena orphans
     // later allocations from deinit (see ir/types.zig).
@@ -54,6 +73,7 @@ pub const Report = struct {
     // them, so they outlive the build like the backing does.
     parenas: []std.heap.ArenaAllocator,
     crossings: []Crossing,
+    work: Work,
 
     pub fn deinit(self: *Report) void {
         const parent = self.backing.child_allocator;
@@ -383,6 +403,8 @@ pub fn enumerate(
     for (walked) |w| total += w.pairs.items.len;
     try pairs.ensureTotalCapacity(walked[0].parena.allocator(), total);
     for (walked) |w| try pairs.appendSlice(walked[0].parena.allocator(), w.pairs.items);
+    var work: Work = .{ .pairs = total };
+    for (walked) |w| work.add(w.en.work);
 
     // Pair arenas outlive the build (hop paths borrow them);
     // the report owns them, so only errors clean up here.
@@ -400,7 +422,7 @@ pub fn enumerate(
     var en = walked[0].en;
     en.alloc = alloc;
     const sorted = try buildChunk(&en, build_tmp.allocator(), pairs.items, alloc, false);
-    return .{ .backing = backing, .parenas = parenas, .crossings = sorted };
+    return .{ .backing = backing, .parenas = parenas, .crossings = sorted, .work = work };
 }
 
 // One consumable unit: the pair count plus the crossings
@@ -411,6 +433,9 @@ pub const Batch = struct {
     pairs: usize,
     crossings: []Crossing,
     range_last: bool,
+    // The walk work behind this batch: the whole walked range's on
+    // its first sub-batch, none on the rest, so batches sum exactly.
+    work: Work,
 };
 
 // One pair slice built and consumed, then freed: crossings
@@ -422,6 +447,7 @@ fn runSub(
     all_pairs: []const Pair,
     sel: ?[]const usize,
     range_last: bool,
+    work: Work,
     bctx: anytype,
     comptime onBatch: fn (@TypeOf(bctx), Batch) error{OutOfMemory}!void,
 ) error{OutOfMemory}!void {
@@ -436,7 +462,9 @@ fn runSub(
     } else all_pairs;
     en.alloc = chunk_arena.allocator();
     const crossings = try buildChunk(en, build_tmp.allocator(), pairs, chunk_arena.allocator(), true);
-    try onBatch(bctx, .{ .pairs = pairs.len, .crossings = crossings, .range_last = range_last });
+    var batch_work = work;
+    batch_work.pairs = pairs.len;
+    try onBatch(bctx, .{ .pairs = pairs.len, .crossings = crossings, .range_last = range_last, .work = batch_work });
 }
 
 // One walked range built and consumed, then freed. Ranges past
@@ -456,7 +484,7 @@ fn runOne(
         w.parena.deinit();
     }
     if (w.pairs.items.len <= pair_budget) {
-        return runSub(parent, &w.en, w.pairs.items, null, range_last, bctx, onBatch);
+        return runSub(parent, &w.en, w.pairs.items, null, range_last, w.en.work, bctx, onBatch);
     }
     var idx_arena = std.heap.ArenaAllocator.init(parent);
     defer idx_arena.deinit();
@@ -475,7 +503,8 @@ fn runOne(
     while (i < idx.len) {
         var j = i + 1;
         while (j < idx.len and w.pairs.items[idx[j]].dst_cell == w.pairs.items[idx[i]].dst_cell) : (j += 1) {}
-        try runSub(parent, &w.en, w.pairs.items, idx[i..j], range_last and j == idx.len, bctx, onBatch);
+        const work: Work = if (i == 0) w.en.work else .{};
+        try runSub(parent, &w.en, w.pairs.items, idx[i..j], range_last and j == idx.len, work, bctx, onBatch);
         i = j;
     }
 }
@@ -638,6 +667,7 @@ const Enumerator = struct {
     // pairs than memory holds paths. Nothing streamed reads
     // names, only the count CDC-003 needs.
     stream: bool,
+    work: Work = .{},
 
     fn walkFrom(
         en: *Enumerator,
@@ -667,7 +697,10 @@ const Enumerator = struct {
         while (head < queue.items.len) {
             const b = queue.items[head];
             head += 1;
-            for (idx.loads(b)) |ld| {
+            const loads = idx.loads(b);
+            en.work.bits += 1;
+            en.work.edges += loads.len;
+            for (loads) |ld| {
                 // Typed output ports end the cone with a pair. Port
                 // sources skip: port-to-port pairs have no consumer yet.
                 if (ld.cell == null) {

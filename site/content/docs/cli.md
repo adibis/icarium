@@ -108,6 +108,8 @@ usage: icarium <command>
       --stream-chunk N    sources per chunk (default 256)
       --pair-budget N     pairs per chunk (default 2000000)
       --progress          per-chunk counts on stderr
+      --work              crossing-walk work counts on stderr, for
+                          performance tests that must not time
   rules             list rules (--list) or show docs (--doc)
   import-meridian   convert set_rule_status Tcl to waivers.json
       --in FILE           input Tcl file
