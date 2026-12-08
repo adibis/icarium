@@ -177,6 +177,21 @@ else
     grep -E 'FAIL' /tmp/precommit-fixtures.log | sed 's/^/    /'
 fi
 
+# The work-count guard needs yosys like the fixtures; same safe-skip
+# contract.
+set +e
+python3 tests/perf/run.py >/tmp/precommit-perf.log 2>&1
+perf_code=$?
+set -e
+if [[ $perf_code -eq 0 ]]; then
+    pass "work-count guard"
+elif [[ $perf_code -eq 3 ]]; then
+    warn "work-count guard skipped (yosys not on PATH)"
+else
+    fail "work-count guard — see /tmp/precommit-perf.log"
+    grep -E 'FAIL' /tmp/precommit-perf.log | sed 's/^/    /'
+fi
+
 # Native JSON artifacts validate against schema/; same safe-skip
 # contract as the yosys-backed suites above.
 set +e

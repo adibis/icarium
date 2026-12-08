@@ -54,6 +54,9 @@ jobs:
       - name: Rule fixtures (skips without yosys)
         run: |
           code=0; sh fixtures/run.sh || code=$?; if [ $code -eq 3 ]; then echo "fixtures skipped: yosys not installed"; else exit $code; fi
+      - name: Work-count guard (skips without yosys)
+        run: |
+          code=0; python3 tests/perf/run.py || code=$?; if [ $code -eq 3 ]; then echo "perf skipped: yosys not installed"; else exit $code; fi
       - name: Schema validation (skips without yosys/jsonschema)
         run: code=0; sh scripts/validate-schemas.sh || code=$?; if [ $code -eq 3 ]; then echo "schemas skipped"; else exit $code; fi
       - name: Suppression suite (skips without yosys/jsonschema)

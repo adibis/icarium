@@ -51,6 +51,10 @@ pub fn build(b: *std.Build) void {
     fixtures.step.dependOn(b.getInstallStep());
     b.step("fixtures", "Run rule fixtures against manifests (needs yosys)").dependOn(&fixtures.step);
 
+    const perf = b.addSystemCommand(&.{ "python3", "tests/perf/run.py" });
+    perf.step.dependOn(b.getInstallStep());
+    b.step("perf", "Check the crossing walk's work grows linearly (needs yosys)").dependOn(&perf.step);
+
     const schemas = b.addSystemCommand(&.{ "sh", "scripts/validate-schemas.sh" });
     schemas.step.dependOn(b.getInstallStep());
     b.step("schemas", "Validate emitted JSON against schema/ (needs yosys, jsonschema)").dependOn(&schemas.step);

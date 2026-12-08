@@ -10,8 +10,8 @@ sh scripts/precommit-check.sh staged
 ```
 
 It checks the diff and the commit message, and requires
-green build, unit tests, e2e, fixtures, schemas, and
-snapshots.
+green build, unit tests, e2e, fixtures, the work-count guard,
+schemas, and snapshots.
 
 ## Commit messages
 
@@ -28,6 +28,10 @@ snapshots.
 - Zig 0.17, `zig fmt` clean, no warnings.
 - New behavior needs a fixture or e2e case, not just a unit
   test: the SystemVerilog suite is the contract.
+- A change to a walk must keep its work linear: `zig build perf`
+  checks the counts `check --work` reports on generated designs
+  at three sizes, so it holds on any machine. A shape that grows
+  faster than the design fails it.
 
 ## Docs
 
