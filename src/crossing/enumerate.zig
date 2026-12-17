@@ -105,11 +105,29 @@ const Walked = struct {
     err: ?error{OutOfMemory} = null,
 
     fn run(w: *Walked, sources: []const Source) void {
+        if (w.en.stream) return w.runWords(sources);
         for (sources) |s| {
             w.en.walkFrom(s.cell, s.port, s.bit, s.lane, &w.pairs) catch |e| {
                 w.err = e;
                 return;
             };
+        }
+    }
+
+    // Stream walks share one pass among up to 64 lanes of a source
+    // signal: wide buses fan into the same logic, and walking each
+    // lane alone repeated that cone once per lane. Slices never
+    // split a run, so every group here is lanes of one signal.
+    fn runWords(w: *Walked, sources: []const Source) void {
+        var i: usize = 0;
+        while (i < sources.len) {
+            var j = i + 1;
+            while (j < sources.len and j - i < 64 and sameRun(sources[i], sources[j])) j += 1;
+            w.en.walkWord(sources[i..j], &w.pairs) catch |e| {
+                w.err = e;
+                return;
+            };
+            i = j;
         }
     }
 
@@ -751,6 +769,136 @@ const Enumerator = struct {
         }
     }
 
+    // Breadth-first over lane sets, a level at a time. A bit keeps
+    // the lanes that have reached it; a queue entry carries only
+    // the lanes new to its bit, so each lane enters each bit once
+    // and at the level where its own walk would first reach it.
+    // That level is the hop count the per-lane walk reconstructs,
+    // and the pair set is the per-lane walks' union. Stream walks
+    // keep no paths, so prev and via hold each bit's lane set.
+    fn walkWord(en: *Enumerator, srcs: []const Source, pairs: *std.ArrayListUnmanaged(Pair)) error{OutOfMemory}!void {
+        _ = en.scratch.reset(.retain_capacity);
+        const tmp = en.scratch.allocator();
+        const idx = en.idx;
+        const vs = en.visit;
+        vs.nextGen();
+        const src_cell = srcs[0].cell;
+        var lv: Level = .{ .tmp = tmp };
+        for (srcs, 0..) |sr, i| try en.reachLanes(.{ .sig = sr.bit }, @as(u64, 1) << @intCast(i), &lv);
+        var head: usize = 0;
+        var depth: u32 = 0;
+        while (head < lv.queue.items.len) : (depth += 1) {
+            const level_end = lv.queue.items.len;
+            lv.pending.clearRetainingCapacity();
+            while (head < level_end) : (head += 1) {
+                const e = lv.queue.items[head];
+                const b = e.bit;
+                const loads = idx.loads(b);
+                en.work.bits += 1;
+                en.work.edges += loads.len;
+                for (loads) |ld| {
+                    if (ld.cell == null) {
+                        if (src_cell == null) continue;
+                        try en.emitLanes(pairs, srcs, e.lanes, null, ld.pin, b, ld.lane, null, false, depth);
+                        continue;
+                    }
+                    const lc = ld.cell.?;
+                    if (ld.control) {
+                        try en.emitLanes(pairs, srcs, e.lanes, lc, ld.pin, b, ld.lane, null, true, depth);
+                    }
+                    if (ld.sink) |cls| {
+                        if (src_cell != null and src_cell.? == lc) continue;
+                        try en.emitLanes(pairs, srcs, e.lanes, lc, ld.pin, b, ld.lane, cls, false, depth);
+                    } else if (idx.cells[lc].seq_or_memclock) {
+                        continue;
+                    } else {
+                        try en.propagateLanes(lc, ld, e.lanes, &lv);
+                    }
+                }
+            }
+        }
+    }
+
+    const Entry = struct { bit: u32, lanes: u64 };
+
+    // The queue plus the next level's entry for each bit: lanes
+    // reaching a bit in the same level join one entry, which is
+    // where a shared walk saves work over a walk per lane.
+    const Level = struct {
+        tmp: std.mem.Allocator,
+        queue: std.ArrayListUnmanaged(Entry) = .empty,
+        pending: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+    };
+
+    fn lanesAt(en: *Enumerator, b: u32) u64 {
+        const vs = en.visit;
+        if (vs.stamp[b] != vs.gen) return 0;
+        return (@as(u64, vs.prev[b]) << 32) | vs.via[b];
+    }
+
+    fn setLanes(en: *Enumerator, b: u32, m: u64) void {
+        const vs = en.visit;
+        vs.stamp[b] = vs.gen;
+        vs.prev[b] = @truncate(m >> 32);
+        vs.via[b] = @truncate(m);
+    }
+
+    // The lane-set twin of propagate: same output-lane choice, but
+    // a bit enqueues only the lanes that have not reached it yet.
+    fn propagateLanes(
+        en: *Enumerator,
+        ci: usize,
+        ld: walkidx.Load,
+        lanes: u64,
+        lv: *Level,
+    ) error{OutOfMemory}!void {
+        const info = en.idx.cells[ci];
+        const c = en.mod.cells[ci];
+        for (c.ports) |p| {
+            if (p.direction != .output or p.bits.len == 0) continue;
+            if (outLaneFast(info, ld, p.bits.len)) |ol| {
+                try en.reachLanes(p.bits[ol], lanes, lv);
+            } else {
+                for (p.bits) |ob| try en.reachLanes(ob, lanes, lv);
+            }
+        }
+    }
+
+    fn reachLanes(en: *Enumerator, ob: ir.bits.Bit, lanes: u64, lv: *Level) error{OutOfMemory}!void {
+        if (ob != .sig) return;
+        const had = en.lanesAt(ob.sig);
+        const new = lanes & ~had;
+        if (new == 0) return;
+        en.setLanes(ob.sig, had | new);
+        const slot = try lv.pending.getOrPut(lv.tmp, ob.sig);
+        if (slot.found_existing) {
+            lv.queue.items[slot.value_ptr.*].lanes |= new;
+        } else {
+            slot.value_ptr.* = @intCast(lv.queue.items.len);
+            try lv.queue.append(lv.tmp, .{ .bit = ob.sig, .lanes = new });
+        }
+    }
+
+    fn emitLanes(
+        en: *Enumerator,
+        pairs: *std.ArrayListUnmanaged(Pair),
+        srcs: []const Source,
+        lanes: u64,
+        ci: ?usize,
+        pin: []const u8,
+        b: u32,
+        dst_lane: usize,
+        cls: ?SinkClass,
+        control: bool,
+        depth: u32,
+    ) error{OutOfMemory}!void {
+        var m = lanes;
+        while (m != 0) : (m &= m - 1) {
+            const sr = srcs[@ctz(m)];
+            try en.emitAt(pairs, sr.cell, sr.port, sr.bit, sr.lane, ci, pin, b, dst_lane, cls, control, depth);
+        }
+    }
+
     fn emit(
         en: *Enumerator,
         pairs: *std.ArrayListUnmanaged(Pair),
@@ -764,6 +912,26 @@ const Enumerator = struct {
         dst_lane: usize,
         cls: ?SinkClass,
         control: bool,
+    ) error{OutOfMemory}!void {
+        return en.emitAt(pairs, src_cell, src_port, src_bit, src_lane, ci, pin, b, dst_lane, cls, control, null);
+    }
+
+    // depth is the hop count when a lane-set walk already knows
+    // it; per-lane walks count it back along their parent links.
+    fn emitAt(
+        en: *Enumerator,
+        pairs: *std.ArrayListUnmanaged(Pair),
+        src_cell: ?usize,
+        src_port: []const u8,
+        src_bit: u32,
+        src_lane: usize,
+        ci: ?usize,
+        pin: []const u8,
+        b: u32,
+        dst_lane: usize,
+        cls: ?SinkClass,
+        control: bool,
+        depth: ?u32,
     ) error{OutOfMemory}!void {
         // Sync data pairs die before hop reconstruction: discovery
         // emits millions and no rule consumes them. Unknown pairs
@@ -791,7 +959,7 @@ const Enumerator = struct {
             break :blk k;
         }) {
             if (en.stream) {
-                pr.hops_len = en.countHops(b);
+                pr.hops_len = depth orelse en.countHops(b);
             } else {
                 pr.hops = try en.reconstruct(b);
                 pr.hops_len = @intCast(pr.hops.len);

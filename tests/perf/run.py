@@ -73,15 +73,41 @@ endmodule
 """
 
 
-SHAPES = {"chains": chains, "broadcast": broadcast, "cone": cone}
+def bus(n):
+    # An n-bit source reduced to one bit, then a chain of n inverters
+    # to one flop. A walk per source bit repeats the chain for every
+    # lane, n*n; the streamed walk carries the lanes together.
+    return f"""module top (input logic ca, cb, input logic [{n-1}:0] d, output logic q);
+  logic [{n-1}:0] a;
+  always_ff @(posedge ca) a <= d;
+  logic [{n}:0] t;
+  assign t[0] = ^a;
+  for (genvar i = 0; i < {n}; i++) begin : g
+    assign t[i+1] = ~t[i];
+  end
+  logic s;
+  always_ff @(posedge cb) s <= t[{n}];
+  always_ff @(posedge cb) q <= s;
+endmodule
+"""
 
 
-def work(tmp, src):
+# Shape -> generator, extra check arguments, sizes. The walk carries
+# at most 64 lanes together, so the bus shape stays within one group.
+SHAPES = {
+    "chains": (chains, [], SIZES),
+    "broadcast": (broadcast, [], SIZES),
+    "cone": (cone, [], SIZES),
+    "bus": (bus, ["--stream"], (16, 32, 64)),
+}
+
+
+def work(tmp, src, extra):
     sv = os.path.join(tmp, "top.sv")
     sdc = os.path.join(tmp, "top.sdc")
     open(sv, "w").write(src)
     open(sdc, "w").write(SDC)
-    r = subprocess.run([BIN, "check", "--top", "top", "--sdc", sdc, "--format", "ids", "--work", sv],
+    r = subprocess.run([BIN, "check", "--top", "top", "--sdc", sdc, "--format", "ids", "--work", *extra, sv],
                        capture_output=True, text=True)
     m = re.search(r"^work: bits=(\d+) edges=(\d+) pairs=(\d+)$", r.stderr, re.M)
     if not m:
@@ -98,13 +124,13 @@ def main():
         return 3
     fail = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for name, gen in SHAPES.items():
-            w = [work(tmp, gen(n)) for n in SIZES]
+        for name, (gen, extra, sizes) in SHAPES.items():
+            w = [work(tmp, gen(n), extra) for n in sizes]
             for key in ("bits", "edges", "pairs"):
                 lo, mid, hi = (x[key] for x in w)
-                ratio = (SIZES[2] - SIZES[1]) // (SIZES[1] - SIZES[0])
+                ratio = (sizes[2] - sizes[1]) // (sizes[1] - sizes[0])
                 ok = hi - mid == ratio * (mid - lo)
-                print(f"{'PASS' if ok else 'FAIL'} {name} {key}: {lo} {mid} {hi} at sizes {SIZES}")
+                print(f"{'PASS' if ok else 'FAIL'} {name} {key}: {lo} {mid} {hi} at sizes {sizes}")
                 fail |= not ok
     return 1 if fail else 0
 
