@@ -360,7 +360,7 @@ pub fn run(init: std.process.Init, out: anytype, err: anytype, argv: []const []c
                 .marks = &marks,
                 .reset_view = &reset_view,
                 .reset_syncs = &reset_syncs,
-                .buses = &.{},
+                .buses = .empty,
                 .cfg = cfg,
                 .alloc = scratch,
             };

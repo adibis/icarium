@@ -33,7 +33,7 @@ pub const Context = struct {
     marks: *const sync.attrs.Marks,
     reset_view: *const reset.trace.View,
     reset_syncs: *const reset.chains.Syncs,
-    buses: []const crossing.enumerate.Crossing,
+    buses: BusIndex,
     cfg: Config,
     alloc: std.mem.Allocator,
 
@@ -49,59 +49,58 @@ pub const Context = struct {
         return false;
     }
 
-    // Binary search over the sorted bus index: a linear scan
-    // costs O(buses) per crossing per rule — quadratic at scale.
+    // One hash probe per call: every per-bit rule asks this of
+    // every crossing, so a search over the bus records costs more
+    // than the rule itself at millions of crossings.
     pub fn isBusMember(ctx: *const Context, x: crossing.enumerate.Crossing) bool {
         if (x.kind != .flop_flop_bit and x.kind != .port_flop and x.kind != .port_flop_untyped) return false;
         const xdc = x.dst.cell orelse return false;
-        var lo: usize = 0;
-        var hi: usize = ctx.buses.len;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            const b = ctx.buses[mid];
-            const ord = busOrder(x.src.cell, x.src.port, xdc, x.dst.port, b);
-            if (ord == .lt) {
-                hi = mid;
-            } else if (ord == .gt) {
-                lo = mid + 1;
-            } else {
-                return true;
-            }
-        }
-        return false;
+        return ctx.buses.contains(.{ .scell = x.src.cell, .sport = x.src.port, .dcell = xdc, .dport = x.dst.port });
     }
 };
 
-fn busOrder(scell: ?usize, sport: []const u8, dcell: usize, dport: []const u8, b: crossing.enumerate.Crossing) std.math.Order {
-    const snull = scell == null;
-    const bnull = b.src.cell == null;
-    if (snull != bnull) return if (snull) .lt else .gt;
-    if (scell) |sc| {
-        if (sc != b.src.cell.?) return std.math.order(sc, b.src.cell.?);
-    }
-    const sp = std.mem.order(u8, sport, b.src.port);
-    if (sp != .eq) return sp;
-    if (dcell != b.dst.cell.?) return std.math.order(dcell, b.dst.cell.?);
-    return std.mem.order(u8, dport, b.dst.port);
-}
+// A bus record's endpoints, which its member bits share. Port
+// names are borrowed from the crossings, which outlive the index.
+pub const BusKey = struct {
+    scell: ?usize,
+    sport: []const u8,
+    dcell: usize,
+    dport: []const u8,
+};
 
-fn busLess(_: void, a: crossing.enumerate.Crossing, b: crossing.enumerate.Crossing) bool {
-    return busOrder(a.src.cell, a.src.port, a.dst.cell.?, a.dst.port, b) == .lt;
-}
+const BusKeyContext = struct {
+    pub fn hash(_: BusKeyContext, k: BusKey) u64 {
+        var h = std.hash.Wyhash.init(0);
+        // A port source has no cell; its name alone tells it apart.
+        const sc: u64 = if (k.scell) |c| c else std.math.maxInt(u64);
+        h.update(std.mem.asBytes(&sc));
+        h.update(k.sport);
+        const dc: u64 = k.dcell;
+        h.update(std.mem.asBytes(&dc));
+        h.update(k.dport);
+        return h.final();
+    }
+    pub fn eql(_: BusKeyContext, a: BusKey, b: BusKey) bool {
+        if ((a.scell == null) != (b.scell == null)) return false;
+        if (a.scell) |c| if (c != b.scell.?) return false;
+        return a.dcell == b.dcell and std.mem.eql(u8, a.sport, b.sport) and std.mem.eql(u8, a.dport, b.dport);
+    }
+};
+
+pub const BusIndex = std.HashMapUnmanaged(BusKey, void, BusKeyContext, std.hash_map.default_max_load_percentage);
 
 pub fn collectBuses(
     alloc: std.mem.Allocator,
     crossings: []const crossing.enumerate.Crossing,
-) error{OutOfMemory}![]crossing.enumerate.Crossing {
-    var out = std.ArrayListUnmanaged(crossing.enumerate.Crossing).empty;
+) error{OutOfMemory}!BusIndex {
+    var out: BusIndex = .empty;
     for (crossings) |x| {
-        // Null destinations never match a lookup; dropping them
-        // here keeps the index total without a null branch.
-        if (x.dst.cell == null) continue;
-        if (x.kind == .flop_flop_bus or x.kind == .port_flop_bus) try out.append(alloc, x);
+        // Null destinations never match a lookup, which needs one.
+        const dc = x.dst.cell orelse continue;
+        if (x.kind != .flop_flop_bus and x.kind != .port_flop_bus) continue;
+        try out.put(alloc, .{ .scell = x.src.cell, .sport = x.src.port, .dcell = dc, .dport = x.dst.port }, {});
     }
-    std.mem.sort(crossing.enumerate.Crossing, out.items, {}, busLess);
-    return out.toOwnedSlice(alloc);
+    return out;
 }
 
 // The clock network: every bit on a path back from a flop clock,
