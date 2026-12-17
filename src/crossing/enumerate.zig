@@ -241,10 +241,12 @@ fn buildChunk(
     // Argsort indices, then permute in place: a Crossing spans
     // hundreds of bytes, so a gathered copy doubles a vector
     // already worth gigabytes. IDs are unique, so the order is
-    // total and the permutation applies exactly once per cycle.
+    // total and the permutation applies exactly once per cycle;
+    // a total order needs no stable sort, and pdq is several
+    // times faster than the block sort on millions of keys.
     const order = try alloc.alloc(u32, out.items.len);
     for (order, 0..) |*o, i| o.* = @intCast(i);
-    std.mem.sort(u32, order, out.items, struct {
+    std.sort.pdq(u32, order, out.items, struct {
         fn less(xs: []Crossing, a: u32, b: u32) bool {
             return std.mem.lessThan(u8, xs[a].id, xs[b].id);
         }
