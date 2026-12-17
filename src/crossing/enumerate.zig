@@ -101,6 +101,7 @@ const Walked = struct {
     visit: walkidx.Visit,
     pairs: std.ArrayListUnmanaged(Pair) = .empty,
     parena: std.heap.ArenaAllocator,
+    memo: std.heap.ArenaAllocator,
     err: ?error{OutOfMemory} = null,
 
     fn run(w: *Walked, sources: []const Source) void {
@@ -116,6 +117,7 @@ const Walked = struct {
     // outlives the build (hop paths borrow it).
     fn deinitTransient(w: *Walked, parent: std.mem.Allocator) void {
         w.scratch.deinit();
+        w.memo.deinit();
         parent.free(w.visit.stamp);
         parent.free(w.visit.prev);
         parent.free(w.visit.via);
@@ -169,8 +171,9 @@ fn walkRanges(
         // and field-by-field assignment never touches them.
         const pa = std.heap.ArenaAllocator.init(parent);
         const sc = std.heap.ArenaAllocator.init(parent);
+        const mo = std.heap.ArenaAllocator.init(parent);
         const vs = try widx.allocVisit(parent);
-        w.* = .{ .en = undefined, .scratch = sc, .visit = vs, .parena = pa };
+        w.* = .{ .en = undefined, .scratch = sc, .visit = vs, .parena = pa, .memo = mo };
         w.en = .{
             .mod = mod,
             .model = model,
@@ -182,6 +185,7 @@ fn walkRanges(
             .idx = widx,
             .visit = &w.visit,
             .stream = stream,
+            .memo_alloc = w.memo.allocator(),
         };
         nvis += 1;
     }
@@ -670,6 +674,20 @@ const Enumerator = struct {
     // names, only the count CDC-003 needs.
     stream: bool,
     work: Work = .{},
+    // Pair verdicts for the current source, by destination cell.
+    // keepPair and knownPair read only the source and the
+    // destination cell, never bits, yet every bit pair asked them
+    // again: on a full chip their clock and SDC lookups cost a
+    // sixth of the walk. Sources arrive cell by cell, so one map
+    // cleared on a source change serves a whole bus.
+    memo_alloc: std.mem.Allocator = undefined,
+    memo: std.AutoHashMapUnmanaged(u64, Verdict) = .empty,
+    memo_cell: ?usize = null,
+    memo_port: []const u8 = &.{},
+    memo_live: bool = false,
+    lone: Verdict = .{ .keep = false },
+
+    const Verdict = struct { keep: bool, known: ?bool = null };
 
     fn walkFrom(
         en: *Enumerator,
@@ -765,8 +783,13 @@ const Enumerator = struct {
             .dst_control = control,
             .hops = &.{},
         };
-        if (!en.keepPair(pr)) return;
-        if (en.knownPair(pr)) {
+        const v = try en.verdict(pr);
+        if (!v.keep) return;
+        if (v.known orelse blk: {
+            const k = en.knownPair(pr);
+            v.known = k;
+            break :blk k;
+        }) {
             if (en.stream) {
                 pr.hops_len = en.countHops(b);
             } else {
@@ -775,6 +798,32 @@ const Enumerator = struct {
             }
         }
         try pairs.append(en.pair_alloc, pr);
+    }
+
+    // A slot in the per-source memo, filled on first use; known
+    // stays unset until a kept pair asks. Port destinations key on
+    // a name, not a cell, and are few: they skip the memo.
+    fn verdict(en: *Enumerator, pr: Pair) error{OutOfMemory}!*Verdict {
+        const dc = pr.dst_cell orelse {
+            en.lone = .{ .keep = en.keepPair(pr) };
+            return &en.lone;
+        };
+        const same_src = en.memo_live and if (pr.src_cell) |sc|
+            en.memo_cell != null and en.memo_cell.? == sc
+        else
+            en.memo_cell == null and std.mem.eql(u8, en.memo_port, pr.src_port);
+        if (!same_src) {
+            en.memo.clearRetainingCapacity();
+            en.memo_cell = pr.src_cell;
+            en.memo_port = pr.src_port;
+            en.memo_live = true;
+        }
+        const key: u64 = (@as(u64, dc) << 2) |
+            (@as(u64, @intFromBool(pr.dst_control)) << 1) |
+            @intFromBool(pr.dst_class == .clk);
+        const slot = try en.memo.getOrPut(en.memo_alloc, key);
+        if (!slot.found_existing) slot.value_ptr.* = .{ .keep = en.keepPair(pr) };
+        return slot.value_ptr;
     }
 
     fn countHops(en: *Enumerator, dst: u32) u32 {
