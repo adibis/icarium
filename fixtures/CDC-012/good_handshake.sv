@@ -22,19 +22,21 @@ module good_handshake (
         end
     end
 
+    // A request starts only once the previous one has finished both
+    // phases; raising the flag on any other src_req would send the
+    // destination a pulse while the payload is free to reload.
     logic src_load_q;
+    wire  src_start = src_req && !src_load_q && !ack_sync;
     always_ff @(posedge src_clk or negedge rst_n) begin
-        if (!rst_n)        src_load_q <= 1'b0;
-        else if (src_req)  src_load_q <= 1'b1;
-        else if (ack_sync) src_load_q <= 1'b0;
+        if (!rst_n)         src_load_q <= 1'b0;
+        else if (src_start) src_load_q <= 1'b1;
+        else if (ack_sync)  src_load_q <= 1'b0;
     end
 
     logic [7:0] src_payload;
     always_ff @(posedge src_clk or negedge rst_n) begin
-        if (!rst_n)
-            src_payload <= 8'h00;
-        else if (src_req && !src_load_q && !ack_sync)
-            src_payload <= src_data;
+        if (!rst_n)         src_payload <= 8'h00;
+        else if (src_start) src_payload <= src_data;
     end
 
     logic load_sync0, load_sync1;
