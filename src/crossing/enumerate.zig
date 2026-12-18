@@ -97,12 +97,9 @@ const Source = struct {
 // id sort is total, so threaded output is byte-identical.
 const Walked = struct {
     en: Enumerator,
-    scratch: std.heap.ArenaAllocator,
-    visit: walkidx.Visit,
+    level: *Enumerator.Level,
     pairs: std.ArrayListUnmanaged(Pair) = .empty,
     parena: std.heap.ArenaAllocator,
-    memo: std.heap.ArenaAllocator,
-    level: Enumerator.Level,
     err: ?error{OutOfMemory} = null,
 
     fn run(w: *Walked, sources: []const Source) void {
@@ -124,17 +121,51 @@ const Walked = struct {
         while (i < sources.len) {
             var j = i + 1;
             while (j < sources.len and j - i < 64 and sameRun(sources[i], sources[j])) j += 1;
-            w.en.walkWord(sources[i..j], &w.pairs, &w.level) catch |e| {
+            w.en.walkWord(sources[i..j], &w.pairs, w.level) catch |e| {
                 w.err = e;
                 return;
             };
             i = j;
         }
     }
+};
 
-    // Scratch and visit die after the walk; the pair arena
-    // outlives the build (hop paths borrow it).
-    fn deinitTransient(w: *Walked, parent: std.mem.Allocator) void {
+// One thread's walk state: visit marks, scratch, the verdict memo,
+// and the lane-set levels. Only a walk reads it, never the build
+// after it, so one set serves every group of a streamed run. The
+// visit arrays span every net bit; allocating them once per group
+// cost a full chip one stamp clear per walker per group.
+const Walker = struct {
+    scratch: std.heap.ArenaAllocator,
+    memo: std.heap.ArenaAllocator,
+    visit: walkidx.Visit,
+    level: Enumerator.Level,
+
+    fn initAll(parent: std.mem.Allocator, widx: *const walkidx.Index, n: usize) error{OutOfMemory}![]Walker {
+        const ws = try parent.alloc(Walker, n);
+        var done: usize = 0;
+        errdefer {
+            for (ws[0..done]) |*w| w.deinit(parent);
+            parent.free(ws);
+        }
+        for (ws) |*w| {
+            w.* = .{
+                .scratch = std.heap.ArenaAllocator.init(parent),
+                .memo = std.heap.ArenaAllocator.init(parent),
+                .visit = try widx.allocVisit(parent),
+                .level = .{ .alloc = parent },
+            };
+            done += 1;
+        }
+        return ws;
+    }
+
+    fn deinitAll(parent: std.mem.Allocator, ws: []Walker) void {
+        for (ws) |*w| w.deinit(parent);
+        parent.free(ws);
+    }
+
+    fn deinit(w: *Walker, parent: std.mem.Allocator) void {
         w.scratch.deinit();
         w.memo.deinit();
         w.level.deinit();
@@ -160,8 +191,8 @@ fn chunkRanges(sources: []const Source, out: [][2]usize) void {
     }
 }
 
-// Walked ranges in parallel, joined in range order. The pair
-// arenas transfer to the caller; transients die in deinit.
+// Walked ranges in parallel, one walker each, joined in range
+// order. The pair arenas transfer to the caller.
 fn walkRanges(
     parent: std.mem.Allocator,
     tmp: std.mem.Allocator,
@@ -170,46 +201,36 @@ fn walkRanges(
     clock_of: []?*const clock.trace.Domain,
     bit_domains: *const std.AutoHashMapUnmanaged(u32, clock.trace.Domain),
     widx: *const walkidx.Index,
+    walkers: []Walker,
     sources: []const Source,
     ranges: []const [2]usize,
     stream: bool,
 ) error{OutOfMemory}![]Walked {
+    std.debug.assert(ranges.len <= walkers.len);
     const ws = try tmp.alloc(Walked, ranges.len);
-    // Setup errors free the finished prefix; later errors free
-    // everything, since the walk borrows nothing unbuilt.
-    var nvis: usize = 0;
-    var setup_done = false;
     errdefer {
-        const n = if (setup_done) ws.len else nvis;
-        for (ws[0..n]) |*w| {
-            w.deinitTransient(parent);
-            w.parena.deinit();
-        }
+        for (ws) |*w| w.parena.deinit();
     }
-    for (ws) |*w| {
+    for (ws, walkers[0..ws.len]) |*w, *k| {
+        // The last group's memo map died with its enumerator.
+        _ = k.memo.reset(.retain_capacity);
         // Full literal: tmp.alloc leaves pairs/err undefined,
         // and field-by-field assignment never touches them.
-        const pa = std.heap.ArenaAllocator.init(parent);
-        const sc = std.heap.ArenaAllocator.init(parent);
-        const mo = std.heap.ArenaAllocator.init(parent);
-        const vs = try widx.allocVisit(parent);
-        w.* = .{ .en = undefined, .scratch = sc, .visit = vs, .parena = pa, .memo = mo, .level = .{ .alloc = parent } };
+        w.* = .{ .en = undefined, .level = &k.level, .parena = std.heap.ArenaAllocator.init(parent) };
         w.en = .{
             .mod = mod,
             .model = model,
             .alloc = undefined,
             .pair_alloc = w.parena.allocator(),
-            .scratch = &w.scratch,
+            .scratch = &k.scratch,
             .clock_of = clock_of,
             .bit_domains = bit_domains,
             .idx = widx,
-            .visit = &w.visit,
+            .visit = &k.visit,
             .stream = stream,
-            .memo_alloc = w.memo.allocator(),
+            .memo_alloc = k.memo.allocator(),
         };
-        nvis += 1;
     }
-    setup_done = true;
     const RunArg = struct { w: *Walked, sources: []const Source };
     const runRange = struct {
         fn f(a: RunArg) void {
@@ -415,10 +436,14 @@ pub fn enumerate(
     const nchunks = @max(@min(sources.len, std.Thread.getCpuCount() catch 1), 1);
     const ranges = try tmp.alloc([2]usize, nchunks);
     chunkRanges(sources, ranges);
-    const walked = try walkRanges(parent, tmp, mod, model, prep.clock_of, &clock_asg.bit_domains, &prep.widx, sources, ranges, false);
-    defer {
-        for (walked) |*w| w.deinitTransient(parent);
-    }
+    const walkers = try Walker.initAll(parent, &prep.widx, ranges.len);
+    var walkers_live = true;
+    defer if (walkers_live) Walker.deinitAll(parent, walkers);
+    const walked = try walkRanges(parent, tmp, mod, model, prep.clock_of, &clock_asg.bit_domains, &prep.widx, walkers, sources, ranges, false);
+    // Walk state dies before the build, as it always has: the
+    // build holds every crossing at once.
+    Walker.deinitAll(parent, walkers);
+    walkers_live = false;
 
     // Concat in chunk order: source order survives the join,
     // so downstream sees the single-threaded sequence.
@@ -493,10 +518,10 @@ fn runSub(
     try onBatch(bctx, .{ .pairs = pairs.len, .crossings = crossings, .range_last = range_last, .work = batch_work });
 }
 
-// One walked range built and consumed, then freed. Ranges past
-// the pair budget split by destination cell: bus runs share one
-// dst cell, so they survive the split whole, and every rule is
-// per-crossing, per-dst, or a global ledger across sub-batches.
+// One walked range built and consumed. Ranges past the pair
+// budget split by destination cell: bus runs share one dst cell,
+// so they survive the split whole, and every rule is per-crossing,
+// per-dst, or a global ledger across sub-batches.
 fn runOne(
     parent: std.mem.Allocator,
     w: *Walked,
@@ -505,10 +530,6 @@ fn runOne(
     bctx: anytype,
     comptime onBatch: fn (@TypeOf(bctx), Batch) error{OutOfMemory}!void,
 ) error{OutOfMemory}!void {
-    defer {
-        w.deinitTransient(parent);
-        w.parena.deinit();
-    }
     if (w.pairs.items.len <= pair_budget) {
         return runSub(parent, &w.en, w.pairs.items, null, range_last, w.en.work, bctx, onBatch);
     }
@@ -535,32 +556,40 @@ fn runOne(
     }
 }
 
-fn runGroup(
+// One group of slices walked on the shared walkers, its pairs
+// held until the build consumes them.
+const GroupWalk = struct {
     parent: std.mem.Allocator,
-    tmp: std.mem.Allocator,
     mod: *const ir.types.Module,
     model: *const sdc.model.Model,
     prep: *const Prepared,
-    clock_asg: *const clock.trace.Assignment,
+    bit_domains: *const std.AutoHashMapUnmanaged(u32, clock.trace.Domain),
+    walkers: []Walker,
     slices: []const [2]usize,
     ends: []const bool,
-    pair_budget: usize,
-    bctx: anytype,
-    comptime onBatch: fn (@TypeOf(bctx), Batch) error{OutOfMemory}!void,
-) error{OutOfMemory}!void {
-    const walked = try walkRanges(parent, tmp, mod, model, prep.clock_of, &clock_asg.bit_domains, &prep.widx, prep.sources, slices, true);
-    var done: usize = 0;
-    errdefer {
-        for (walked[done..]) |*w| {
-            w.deinitTransient(parent);
-            w.parena.deinit();
+    arena: std.heap.ArenaAllocator,
+    walked: []Walked = &.{},
+
+    fn walk(g: *GroupWalk) error{OutOfMemory}!void {
+        g.walked = try walkRanges(g.parent, g.arena.allocator(), g.mod, g.model, g.prep.clock_of, g.bit_domains, &g.prep.widx, g.walkers, g.prep.sources, g.slices, true);
+    }
+
+    // Builds and consumes each range in order, freeing its pairs
+    // as it goes; an error frees the rest.
+    fn build(
+        g: *GroupWalk,
+        pair_budget: usize,
+        bctx: anytype,
+        comptime onBatch: fn (@TypeOf(bctx), Batch) error{OutOfMemory}!void,
+    ) error{OutOfMemory}!void {
+        var i: usize = 0;
+        defer for (g.walked[i..]) |*w| w.parena.deinit();
+        while (i < g.walked.len) : (i += 1) {
+            try runOne(g.parent, &g.walked[i], pair_budget, g.ends[i], bctx, onBatch);
+            g.walked[i].parena.deinit();
         }
     }
-    for (walked, ends) |*w, last| {
-        try runOne(parent, w, pair_budget, last, bctx, onBatch);
-        done += 1;
-    }
-}
+};
 
 // Chunked enumeration for designs no report can hold: walk
 // slices run in thread-sized groups, each builds its crossings,
@@ -626,12 +655,33 @@ pub fn streamBatches(
             lo = hi;
         }
     }
+    if (slices.len == 0) return;
     const group = @max(@min(slices.len, std.Thread.getCpuCount() catch 1), 1);
     const budget = @max(pair_budget, 1);
+    const walkers = try Walker.initAll(parent, &prep.widx, group);
+    defer Walker.deinitAll(parent, walkers);
+
+    // Groups walk then build in turn. Walking the next group
+    // during the build would keep the walkers busy, but it holds a
+    // second group of pairs: on a full chip that cost 31 GB of peak
+    // footprint and, swapped, more time than the overlap saved.
     var gi: usize = 0;
     while (gi < slices.len) {
         const gj = @min(gi + group, slices.len);
-        try runGroup(parent, tmp, mod, model, &prep, clock_asg, slices[gi..gj], ends[gi..gj], budget, bctx, onBatch);
+        var g = GroupWalk{
+            .parent = parent,
+            .mod = mod,
+            .model = model,
+            .prep = &prep,
+            .bit_domains = &clock_asg.bit_domains,
+            .walkers = walkers,
+            .slices = slices[gi..gj],
+            .ends = ends[gi..gj],
+            .arena = std.heap.ArenaAllocator.init(parent),
+        };
+        defer g.arena.deinit();
+        try g.walk();
+        try g.build(budget, bctx, onBatch);
         gi = gj;
     }
 }
