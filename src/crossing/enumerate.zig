@@ -102,6 +102,7 @@ const Walked = struct {
     pairs: std.ArrayListUnmanaged(Pair) = .empty,
     parena: std.heap.ArenaAllocator,
     memo: std.heap.ArenaAllocator,
+    level: Enumerator.Level,
     err: ?error{OutOfMemory} = null,
 
     fn run(w: *Walked, sources: []const Source) void {
@@ -123,7 +124,7 @@ const Walked = struct {
         while (i < sources.len) {
             var j = i + 1;
             while (j < sources.len and j - i < 64 and sameRun(sources[i], sources[j])) j += 1;
-            w.en.walkWord(sources[i..j], &w.pairs) catch |e| {
+            w.en.walkWord(sources[i..j], &w.pairs, &w.level) catch |e| {
                 w.err = e;
                 return;
             };
@@ -136,6 +137,7 @@ const Walked = struct {
     fn deinitTransient(w: *Walked, parent: std.mem.Allocator) void {
         w.scratch.deinit();
         w.memo.deinit();
+        w.level.deinit();
         parent.free(w.visit.stamp);
         parent.free(w.visit.prev);
         parent.free(w.visit.via);
@@ -191,7 +193,7 @@ fn walkRanges(
         const sc = std.heap.ArenaAllocator.init(parent);
         const mo = std.heap.ArenaAllocator.init(parent);
         const vs = try widx.allocVisit(parent);
-        w.* = .{ .en = undefined, .scratch = sc, .visit = vs, .parena = pa, .memo = mo };
+        w.* = .{ .en = undefined, .scratch = sc, .visit = vs, .parena = pa, .memo = mo, .level = .{ .alloc = parent } };
         w.en = .{
             .mod = mod,
             .model = model,
@@ -770,28 +772,19 @@ const Enumerator = struct {
     }
 
     // Breadth-first over lane sets, a level at a time. A bit keeps
-    // the lanes that have reached it; a queue entry carries only
+    // the lanes that have reached it; a level entry carries only
     // the lanes new to its bit, so each lane enters each bit once
     // and at the level where its own walk would first reach it.
     // That level is the hop count the per-lane walk reconstructs,
-    // and the pair set is the per-lane walks' union. Stream walks
-    // keep no paths, so prev and via hold each bit's lane set.
-    fn walkWord(en: *Enumerator, srcs: []const Source, pairs: *std.ArrayListUnmanaged(Pair)) error{OutOfMemory}!void {
-        _ = en.scratch.reset(.retain_capacity);
-        const tmp = en.scratch.allocator();
+    // and the pair set is the per-lane walks' union.
+    fn walkWord(en: *Enumerator, srcs: []const Source, pairs: *std.ArrayListUnmanaged(Pair), lv: *Level) error{OutOfMemory}!void {
         const idx = en.idx;
-        const vs = en.visit;
-        vs.nextGen();
         const src_cell = srcs[0].cell;
-        var lv: Level = .{ .tmp = tmp };
-        for (srcs, 0..) |sr, i| try en.reachLanes(.{ .sig = sr.bit }, @as(u64, 1) << @intCast(i), &lv);
-        var head: usize = 0;
+        lv.start(en.visit);
+        for (srcs, 0..) |sr, i| try lv.reach(.{ .sig = sr.bit }, @as(u64, 1) << @intCast(i));
         var depth: u32 = 0;
-        while (head < lv.queue.items.len) : (depth += 1) {
-            const level_end = lv.queue.items.len;
-            lv.pending.clearRetainingCapacity();
-            while (head < level_end) : (head += 1) {
-                const e = lv.queue.items[head];
+        while (lv.advance()) : (depth += 1) {
+            for (lv.cur.items) |e| {
                 const b = e.bit;
                 const loads = idx.loads(b);
                 en.work.bits += 1;
@@ -799,49 +792,118 @@ const Enumerator = struct {
                 for (loads) |ld| {
                     if (ld.cell == null) {
                         if (src_cell == null) continue;
-                        try en.emitLanes(pairs, srcs, e.lanes, null, ld.pin, b, ld.lane, null, false, depth);
+                        try en.emitLanes(pairs, srcs, e.new, null, ld.pin, b, ld.lane, null, false, depth);
                         continue;
                     }
                     const lc = ld.cell.?;
                     if (ld.control) {
-                        try en.emitLanes(pairs, srcs, e.lanes, lc, ld.pin, b, ld.lane, null, true, depth);
+                        try en.emitLanes(pairs, srcs, e.new, lc, ld.pin, b, ld.lane, null, true, depth);
                     }
                     if (ld.sink) |cls| {
                         if (src_cell != null and src_cell.? == lc) continue;
-                        try en.emitLanes(pairs, srcs, e.lanes, lc, ld.pin, b, ld.lane, cls, false, depth);
+                        try en.emitLanes(pairs, srcs, e.new, lc, ld.pin, b, ld.lane, cls, false, depth);
                     } else if (idx.cells[lc].seq_or_memclock) {
                         continue;
                     } else {
-                        try en.propagateLanes(lc, ld, e.lanes, &lv);
+                        try en.propagateLanes(lc, ld, e.new, lv);
                     }
                 }
             }
         }
     }
 
-    const Entry = struct { bit: u32, lanes: u64 };
+    const Entry = struct { bit: u32, had: u64, new: u64 };
 
-    // The queue plus the next level's entry for each bit: lanes
-    // reaching a bit in the same level join one entry, which is
-    // where a shared walk saves work over a walk per lane.
+    // The level being walked and the level it reaches. Lanes that
+    // reach a bit in the same level join one entry, which is where
+    // a shared walk saves work over a walk per lane. Only two
+    // levels live at once, and their lists persist across a
+    // walker's sources: a lane set re-enters a bit once per depth
+    // its lanes arrive at, so keeping every level held eighteen
+    // times a per-lane walk's scratch.
+    //
+    // Stream walks keep no paths, so a bit's prev and via hold its
+    // lane set, and its stamp says how to read them. Each level
+    // takes a fresh stamp: a bit stamped with the level being
+    // filled waits in it, and its prev holds its entry's index
+    // there, so a later arrival in the same level finds the entry
+    // with no lookup; a bit stamped from this walk's first level
+    // on holds its settled lanes; anything older is unreached.
     const Level = struct {
-        tmp: std.mem.Allocator,
-        queue: std.ArrayListUnmanaged(Entry) = .empty,
-        pending: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+        alloc: std.mem.Allocator,
+        cur: std.ArrayListUnmanaged(Entry) = .empty,
+        next: std.ArrayListUnmanaged(Entry) = .empty,
+        vs: *walkidx.Visit = undefined,
+        // This walk's first stamp, and the stamp of the level
+        // being filled.
+        first: u32 = 0,
+        filling: u32 = 0,
+
+        fn start(lv: *Level, vs: *walkidx.Visit) void {
+            lv.vs = vs;
+            lv.next.clearRetainingCapacity();
+            // A walk takes one stamp per level, at most one per
+            // bit; restarting the count well before it can wrap
+            // keeps every stamp this walk issues above the last.
+            if (vs.gen >= std.math.maxInt(u32) / 2) {
+                @memset(vs.stamp, 0);
+                vs.gen = 0;
+            }
+            lv.first = vs.gen + 1;
+            lv.filling = lv.first;
+            vs.gen = lv.filling;
+        }
+
+        fn lanes(lv: *const Level, b: u32) u64 {
+            const vs = lv.vs;
+            const st = vs.stamp[b];
+            if (st == lv.filling) {
+                const e = lv.next.items[vs.prev[b]];
+                return e.had | e.new;
+            }
+            if (st < lv.first) return 0;
+            return (@as(u64, vs.prev[b]) << 32) | vs.via[b];
+        }
+
+        fn reach(lv: *Level, ob: ir.bits.Bit, arriving: u64) error{OutOfMemory}!void {
+            if (ob != .sig) return;
+            const b = ob.sig;
+            const vs = lv.vs;
+            if (vs.stamp[b] == lv.filling) {
+                const e = &lv.next.items[vs.prev[b]];
+                e.new |= arriving & ~(e.had | e.new);
+                return;
+            }
+            const had = lv.lanes(b);
+            const new = arriving & ~had;
+            if (new == 0) return;
+            vs.stamp[b] = lv.filling;
+            vs.prev[b] = @intCast(lv.next.items.len);
+            try lv.next.append(lv.alloc, .{ .bit = b, .had = had, .new = new });
+        }
+
+        // Settles the filled level's lanes and moves it in to be
+        // walked; false once the walk reaches nothing new.
+        fn advance(lv: *Level) bool {
+            if (lv.next.items.len == 0) return false;
+            const vs = lv.vs;
+            for (lv.next.items) |e| {
+                const m = e.had | e.new;
+                vs.prev[e.bit] = @truncate(m >> 32);
+                vs.via[e.bit] = @truncate(m);
+            }
+            std.mem.swap(std.ArrayListUnmanaged(Entry), &lv.cur, &lv.next);
+            lv.next.clearRetainingCapacity();
+            lv.filling += 1;
+            vs.gen = lv.filling;
+            return true;
+        }
+
+        fn deinit(lv: *Level) void {
+            lv.cur.deinit(lv.alloc);
+            lv.next.deinit(lv.alloc);
+        }
     };
-
-    fn lanesAt(en: *Enumerator, b: u32) u64 {
-        const vs = en.visit;
-        if (vs.stamp[b] != vs.gen) return 0;
-        return (@as(u64, vs.prev[b]) << 32) | vs.via[b];
-    }
-
-    fn setLanes(en: *Enumerator, b: u32, m: u64) void {
-        const vs = en.visit;
-        vs.stamp[b] = vs.gen;
-        vs.prev[b] = @truncate(m >> 32);
-        vs.via[b] = @truncate(m);
-    }
 
     // The lane-set twin of propagate: same output-lane choice, but
     // a bit enqueues only the lanes that have not reached it yet.
@@ -857,25 +919,10 @@ const Enumerator = struct {
         for (c.ports) |p| {
             if (p.direction != .output or p.bits.len == 0) continue;
             if (outLaneFast(info, ld, p.bits.len)) |ol| {
-                try en.reachLanes(p.bits[ol], lanes, lv);
+                try lv.reach(p.bits[ol], lanes);
             } else {
-                for (p.bits) |ob| try en.reachLanes(ob, lanes, lv);
+                for (p.bits) |ob| try lv.reach(ob, lanes);
             }
-        }
-    }
-
-    fn reachLanes(en: *Enumerator, ob: ir.bits.Bit, lanes: u64, lv: *Level) error{OutOfMemory}!void {
-        if (ob != .sig) return;
-        const had = en.lanesAt(ob.sig);
-        const new = lanes & ~had;
-        if (new == 0) return;
-        en.setLanes(ob.sig, had | new);
-        const slot = try lv.pending.getOrPut(lv.tmp, ob.sig);
-        if (slot.found_existing) {
-            lv.queue.items[slot.value_ptr.*].lanes |= new;
-        } else {
-            slot.value_ptr.* = @intCast(lv.queue.items.len);
-            try lv.queue.append(lv.tmp, .{ .bit = ob.sig, .lanes = new });
         }
     }
 
